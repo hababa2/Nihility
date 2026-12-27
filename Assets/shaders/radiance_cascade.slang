@@ -1,196 +1,305 @@
 #include "includes/ShaderTypes.h"
 
-[[vk::binding(0, 0)]] Texture2D<float2> jfaMap;
+[[vk::binding(0, 0)]] Texture2D<float4> jfaMap;
 [[vk::binding(1, 0)]] Sampler2D<float4> emissiveMap;
-[[vk::binding(2, 0)]] RWTexture2D<float4> rcAtlas;
-[[vk::binding(3, 0)]] RWTexture2D<float4> giOutput;
+[[vk::binding(2, 0)]] Texture2D<float4> giMaterialMap;
+[[vk::binding(3, 0)]] RWTexture2D<float4> rcAtlas;
+[[vk::binding(4, 0)]] RWTexture2D<float4> giShR;
+[[vk::binding(5, 0)]] RWTexture2D<float4> giShG;
+[[vk::binding(6, 0)]] RWTexture2D<float4> giShB;
 
 struct PushConstants
- {
-    uint cascadeIndex;
-    uint maxCascades;
-    float baseRayLength;
+{
+	uint cascadeIndex;
+	uint maxCascades;
+	float baseRayLength;
+	float unitsPerTexel;
 };
 [[vk::push_constant]] PushConstants pc;
 
 static const int BASE_RAYS = 16;
+static const int BASE_RAYS_SHIFT = 4; // log2(16)
+static const float TWO_PI = 6.28318530;
 
 int GetOffsetY(int c, int H)
 {
-    return (H * 2 * ((1 << c) - 1)) >> c;
+	return (H * 2 * ((1 << c) - 1)) >> c;
 }
 
-void WriteProbe(int c, int2 spatial, int angleIdx, float3 color, int H)
+float3 BilinearReadProbePairAvg(int c, float2 spatialPos, int childBaseAngle, int W, int H)
 {
-    int A_c = BASE_RAYS << c;
-    int2 coord = int2(spatial.x * A_c + angleIdx, GetOffsetY(c, H) + spatial.y);
-    rcAtlas[coord] = float4(color, 1.0);
+	int A_c = BASE_RAYS << c;
+	int offsetY = GetOffsetY(c, H);
+	int maxX = (W >> c) - 1;
+	int maxY = (H >> c) - 1;
+
+	float2 p = spatialPos - 0.5;
+	int2 p0 = int2(floor(p));
+	int2 p1 = p0 + 1;
+	float2 f = frac(p);
+
+	int x0 = clamp(p0.x, 0, maxX);
+	int x1 = clamp(p1.x, 0, maxX);
+	int y0 = clamp(p0.y, 0, maxY) + offsetY;
+	int y1 = clamp(p1.y, 0, maxY) + offsetY;
+
+	int base0 = x0 * A_c + childBaseAngle;
+	int base1 = x1 * A_c + childBaseAngle;
+
+	// Adjacent texels (child1, child2) share cache lines and bilinear weights!
+	float3 v00 = rcAtlas[int2(base0, y0)].rgb + rcAtlas[int2(base0 + 1, y0)].rgb;
+	float3 v10 = rcAtlas[int2(base1, y0)].rgb + rcAtlas[int2(base1 + 1, y0)].rgb;
+	float3 v01 = rcAtlas[int2(base0, y1)].rgb + rcAtlas[int2(base0 + 1, y1)].rgb;
+	float3 v11 = rcAtlas[int2(base1, y1)].rgb + rcAtlas[int2(base1 + 1, y1)].rgb;
+
+	float3 v0 = lerp(v00, v10, f.x);
+	float3 v1 = lerp(v01, v11, f.x);
+	return lerp(v0, v1, f.y) * 0.5;
 }
 
-float3 ReadProbe(int c, int2 spatial, int angleIdx, int W, int H)
+float3 TraceCascadeRay(
+	int c,
+	int a,
+	int2 spatial,
+	float2 pixelPos,
+	float spacing,
+	float rayAngleWidth,
+	float tStart,
+	float tEnd,
+	float tMax,
+	bool originIsEntity,
+	float2 jfaSize,
+	float2 invJfaSize,
+	int2 maxCoord,
+	int W,
+	int H)
 {
-    int A_c = BASE_RAYS << c;
-    spatial.x = clamp(spatial.x, 0, (W >> c) - 1);
-    spatial.y = clamp(spatial.y, 0, (H >> c) - 1);
-    
-    int2 coord = int2(spatial.x * A_c + angleIdx, GetOffsetY(c, H) + spatial.y);
-    return rcAtlas[coord].rgb;
+	float angle = (float(a) + 0.5) * rayAngleWidth;
+	float2 dir = float2(cos(angle), sin(angle));
+
+	float t = tStart;
+	float3 rayColor = float3(0.0);
+	float3 transmittance = float3(1.0);
+	bool exitingSelfEntity = originIsEntity;
+
+	float lightMinStep = max(1.0, spacing * 0.5);
+	int maxSteps = (c == 0) ? 12 : 64;
+
+	for (int steps = 0; t < tMax && steps < maxSteps; ++steps)
+	{
+		float2 pos = pixelPos + dir * t;
+		if (pos.x < 0.0 || pos.y < 0.0 || pos.x >= jfaSize.x || pos.y >= jfaSize.y) { break; }
+
+		int2 ipos = int2(pos);
+		float4 mat = giMaterialMap.Load(int3(ipos, 0));
+
+		if (mat.a >= 0.99)
+		{
+			if (exitingSelfEntity && mat.r >= 0.5)
+			{
+				// Ray started inside this entity: exit cleanly with gentle absorption
+				float stepSize = lightMinStep;
+				float worldStep = stepSize * pc.unitsPerTexel;
+
+				if (t < tEnd)
+				{
+					float4 emisSample = emissiveMap.SampleLevel(pos * invJfaSize, 0.0);
+					if (emisSample.a <= 1.0)
+					{
+						float emitStep = min(stepSize, tEnd - t);
+						float2 midPos = pixelPos + dir * (t + emitStep * 0.5);
+						float3 midEmission = emissiveMap.SampleLevel(midPos * invJfaSize, 0.0).rgb;
+						rayColor += midEmission * emitStep * transmittance;
+					}
+				}
+
+				transmittance *= exp(-0.006 * worldStep);
+				t += stepSize;
+				continue;
+			}
+
+			transmittance = float3(0.0);
+			break;
+		}
+
+		// Once ray leaves self entity into open air/medium, all entities occlude normally
+		exitingSelfEntity = false;
+
+		float4 emisSample = emissiveMap.SampleLevel(pos * invJfaSize, 0.0);
+		float lightSDF = emisSample.a;
+
+		float stepSize = lightMinStep;
+
+		if (mat.a > 0.01)
+		{
+			// Inside a translucent optical medium (water / stained glass)
+			stepSize = max(min(lightSDF, lightMinStep), 0.75);
+
+			if (t < tEnd && lightSDF <= 1.0)
+			{
+				float emitStep = min(stepSize, tEnd - t);
+				float2 midPos = pixelPos + dir * (t + emitStep * 0.5);
+				float3 midEmission = emissiveMap.SampleLevel(midPos * invJfaSize, 0.0).rgb;
+				rayColor += midEmission * emitStep * transmittance;
+			}
+
+			float worldStep = stepSize * pc.unitsPerTexel;
+			transmittance *= exp(-mat.rgb * mat.a * worldStep * 0.025);
+			if (max(transmittance.r, max(transmittance.g, transmittance.b)) < 0.002)
+			{
+				transmittance = float3(0.0);
+				break;
+			}
+		}
+		else
+		{
+			// Open air: leap via outside JFA SDF
+			float2 nearestBoundary = jfaMap.Load(int3(ipos, 0)).rg;
+			float boundarySDF = (nearestBoundary.x >= 0.0) ? distance(pos, nearestBoundary) : 4096.0;
+
+			float coneRadius = (spacing * 0.5) + (t * rayAngleWidth * 0.5);
+
+			if (boundarySDF <= 0.75)
+			{
+				int2 seedCoord = clamp(int2(nearestBoundary), int2(0, 0), maxCoord);
+				if (giMaterialMap.Load(int3(seedCoord, 0)).a >= 0.99)
+				{
+					transmittance = float3(0.0);
+					break;
+				}
+				stepSize = 1.0;
+			}
+			else
+			{
+				// Only fetch scattered seed material when actually grazing a solid boundary within the cone
+				if (nearestBoundary.x >= 0.0 && t > 3.0 && boundarySDF < coneRadius)
+				{
+					int2 seedCoord = clamp(int2(nearestBoundary), int2(0, 0), maxCoord);
+					if (giMaterialMap.Load(int3(seedCoord, 0)).a >= 0.99)
+					{
+						float stepVis = saturate((boundarySDF - 0.75) / coneRadius);
+						stepVis = stepVis * stepVis * (3.0 - 2.0 * stepVis);
+						transmittance = min(transmittance, float3(stepVis));
+					}
+				}
+
+				float wallStep = (boundarySDF < coneRadius) ? (boundarySDF * 0.5) : (boundarySDF - 0.5);
+				float safeMinStep = min(lightMinStep, max(wallStep, 1.0));
+				stepSize = max(min(wallStep, lightSDF), safeMinStep);
+			}
+
+			if (t < tEnd && lightSDF <= 1.0)
+			{
+				float emitStep = min(stepSize, tEnd - t);
+				float2 midPos = pixelPos + dir * (t + emitStep * 0.5);
+				float3 midEmission = emissiveMap.SampleLevel(midPos * invJfaSize, 0.0).rgb;
+				rayColor += midEmission * emitStep * transmittance;
+			}
+		}
+
+		t += stepSize;
+	}
+
+	if (max(transmittance.r, max(transmittance.g, transmittance.b)) > 0.001 && c < (int)pc.maxCascades - 1)
+	{
+		float2 upperSpatial = (float2(spatial) + 0.5) * 0.5;
+		rayColor += BilinearReadProbePairAvg(c + 1, upperSpatial, a * 2, W, H) * transmittance;
+	}
+
+	return rayColor;
 }
-
-float3 BilinearReadProbe(int c, float2 spatialPos, int angleIdx, int W, int H) {
-    float2 p = spatialPos - 0.5;
-    int2 p0 = int2(floor(p));
-    int2 p1 = p0 + 1;
-    float2 f = frac(p);
-
-    int maxX = (W >> c) - 1;
-    int maxY = (H >> c) - 1;
-
-    int2 p00 = clamp(p0, int2(0, 0), int2(maxX, maxY));
-    int2 p10 = clamp(int2(p1.x, p0.y), int2(0, 0), int2(maxX, maxY));
-    int2 p01 = clamp(int2(p0.x, p1.y), int2(0, 0), int2(maxX, maxY));
-    int2 p11 = clamp(p1, int2(0, 0), int2(maxX, maxY));
-
-    float3 v00 = ReadProbe(c, p00, angleIdx, W, H);
-    float3 v10 = ReadProbe(c, p10, angleIdx, W, H);
-    float3 v01 = ReadProbe(c, p01, angleIdx, W, H);
-    float3 v11 = ReadProbe(c, p11, angleIdx, W, H);
-
-    float3 v0 = lerp(v00, v10, f.x);
-    float3 v1 = lerp(v01, v11, f.x);
-    return lerp(v0, v1, f.y);
-}
-
-//float3 StochasticReadProbe(int c, float2 spatialPos, int angleIdx, int W, int H, float randomSeed)
-//{
-//    float2 p = spatialPos - 0.5; 
-//    int2 p0 = int2(floor(p));
-//    float2 f = frac(p);
-//    
-//    float rx = hash(spatialPos * 1.337 + randomSeed);
-//    float ry = hash(spatialPos * 2.184 + randomSeed);
-//    
-//    int2 offset = int2(
-//        rx < f.x ? 1 : 0,
-//        ry < f.y ? 1 : 0
-//    );
-//    
-//    int2 sampleCoord = p0 + offset;
-//    
-//    int maxX = (W >> c) - 1;
-//    int maxY = (H >> c) - 1;
-//    sampleCoord = clamp(sampleCoord, int2(0, 0), int2(maxX, maxY));
-//    
-//    return ReadProbe(c, sampleCoord, angleIdx, W, H);
-//}
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void main(uint3 threadId : SV_DispatchThreadID)
 {
-    float2 giSize;
-    giOutput.GetDimensions(giSize.x, giSize.y);
+	float2 giSize;
+	giShR.GetDimensions(giSize.x, giSize.y);
 
-    float2 jfaSize;
-    jfaMap.GetDimensions(jfaSize.x, jfaSize.y);
+	float2 jfaSize;
+	jfaMap.GetDimensions(jfaSize.x, jfaSize.y);
 
-    int W = int(giSize.x);
-    int H = int(giSize.y);
+	int W = int(giSize.x);
+	int H = int(giSize.y);
+	int c = (int)pc.cascadeIndex;
+	int WC = W >> c;
+	int HC = H >> c;
+	int rayCount = BASE_RAYS << c;
 
-    int c = (int)pc.cascadeIndex;
-    int WC = W >> c;
-    int HC = H >> c;
+	float2 invJfaSize = 1.0 / jfaSize;
+	int2 maxCoord = int2(int(jfaSize.x) - 1, int(jfaSize.y) - 1);
+	float spacing = float(1 << c);
+	float rayAngleWidth = TWO_PI / float(rayCount);
 
-    if (threadId.x >= (uint)WC || threadId.y >= (uint)HC) { return; }
-    int2 spatial = int2(threadId.xy);
+	float tStart = (c == 0) ? 0.75 : (pc.baseRayLength * float(1 << (2 * (c - 1))));
+	float tEnd = pc.baseRayLength * float(1 << (2 * c));
+	float tMax = (c < (int)pc.maxCascades - 1) ? (tEnd + spacing) : tEnd;
 
-    float spacing = float(1 << c);
-    float2 pixelPos = (float2(spatial) + 0.5) * spacing;
+	// Cascades c > 0: 1 thread per (probe, ray) for 100% GPU occupancy & coalesced rcAtlas writes!
+	if (c > 0)
+	{
+		if (threadId.x >= (uint)(WC * rayCount) || threadId.y >= (uint)HC) { return; }
 
-    int rayCount = BASE_RAYS << c;
+		int shift = BASE_RAYS_SHIFT + c;
+		int spatialX = int(threadId.x) >> shift;
+		int a = int(threadId.x) & (rayCount - 1);
+		int2 spatial = int2(spatialX, int(threadId.y));
 
-    float tStart = (c == 0) ? 0.0 : (pc.baseRayLength * pow(4.0, float(c - 1)));
-    float tEnd = pc.baseRayLength * pow(4.0, float(c));
-    float PI = 3.14159265;
+		float2 pixelPos = (float2(spatial) + 0.5) * spacing;
+		int2 originCoord = clamp(int2(pixelPos), int2(0, 0), maxCoord);
+		float4 originMat = giMaterialMap.Load(int3(originCoord, 0));
+		bool originIsEntity = (originMat.a >= 0.99 && originMat.r >= 0.5);
 
-    float rayAngleWidth = (2.0 * PI) / float(rayCount);
-    float3 totalIrradiance = float3(0.0);
+		float3 rayColor = TraceCascadeRay(
+			c, a, spatial, pixelPos, spacing, rayAngleWidth,
+			tStart, tEnd, tMax, originIsEntity,
+			jfaSize, invJfaSize, maxCoord, W, H
+		);
 
-    for (int a = 0; a < rayCount; ++a)
-    {
-        float angle = (float(a) + 0.5) * rayAngleWidth;
-        float2 dir = float2(cos(angle), sin(angle));
+		rcAtlas[int2(int(threadId.x), GetOffsetY(c, H) + spatial.y)] = float4(rayColor, 1.0);
+		return;
+	}
 
-        float t = tStart;
-        if (c == 0) { t = max(t, 1.5); }
+	// Cascade 0: 1 thread per probe accumulates L1 SH directly in registers
+	if (threadId.x >= (uint)WC || threadId.y >= (uint)HC) { return; }
+	int2 spatial = int2(threadId.xy);
+	float2 pixelPos = float2(spatial) + 0.5;
 
-        float tMax = (c < (int)pc.maxCascades - 1) ? (tEnd + spacing) : tEnd;
+	int2 originCoord = clamp(int2(pixelPos), int2(0, 0), maxCoord);
+	float4 originMat = giMaterialMap.Load(int3(originCoord, 0));
+	bool originIsWall = (originMat.a >= 0.99 && originMat.r < 0.5);
+	bool originIsEntity = (originMat.a >= 0.99 && originMat.r >= 0.5);
 
-        float3 rayColor = float3(0.0);
-        float visibility = 1.0;
+	if (originIsWall)
+	{
+		giShR[spatial] = float4(0.0, 0.0, 0.0, 0.0);
+		giShG[spatial] = float4(0.0, 0.0, 0.0, 0.0);
+		giShB[spatial] = float4(0.0, 0.0, 0.0, 0.0);
+		return;
+	}
 
-        while (t < tMax)
-        {
-            float2 pos = pixelPos + dir * t;
-            if (pos.x < 0.0 || pos.y < 0.0 || pos.x >= jfaSize.x || pos.y >= jfaSize.y) { break; }
+	float3 shR = float3(0.0);
+	float3 shG = float3(0.0);
+	float3 shB = float3(0.0);
 
-            float2 nearestWall = jfaMap.Load(int3(int(pos.x), int(pos.y), 0));
-            float wallSDF = distance(pos, nearestWall);
+	for (int a = 0; a < BASE_RAYS; ++a)
+	{
+		float angle = (float(a) + 0.5) * rayAngleWidth;
+		float2 dir = float2(cos(angle), sin(angle));
 
-            if (wallSDF <= 0.75)
-            {
-                visibility = 0.0;
-                break;
-            }
+		float3 rayColor = TraceCascadeRay(
+			0, a, spatial, pixelPos, 1.0, rayAngleWidth,
+			tStart, tEnd, tMax, originIsEntity,
+			jfaSize, invJfaSize, maxCoord, W, H
+		);
 
-            float coneRadius = (spacing * 0.5) + (t * rayAngleWidth * 0.5);
-            if (t > 4.0 && wallSDF < coneRadius)
-            {
-                float stepVis = saturate((wallSDF - 0.75) / coneRadius);
-                stepVis = stepVis * stepVis * (3.0 - 2.0 * stepVis);
-                visibility = min(visibility, stepVis);
-            }
+		shR += float3(rayColor.r, rayColor.r * dir.x, rayColor.r * dir.y);
+		shG += float3(rayColor.g, rayColor.g * dir.x, rayColor.g * dir.y);
+		shB += float3(rayColor.b, rayColor.b * dir.x, rayColor.b * dir.y);
+	}
 
-            float2 uv = pos / jfaSize;
-            float4 emisSample = emissiveMap.SampleLevel(uv, 0.0);
-            float lightSDF = emisSample.a;
-
-            float wallStep = (wallSDF < coneRadius) ? (wallSDF * 0.5) : (wallSDF - 0.5);
-            float stepSize = max(min(wallStep, lightSDF), 1.0);
-
-            if (t < tEnd)
-            {
-                float emitStep = min(stepSize, tEnd - t);
-                if (lightSDF <= 1.0)
-                {
-                    float2 midPos = pixelPos + dir * (t + emitStep * 0.5);
-                    float3 midEmission = emissiveMap.SampleLevel(midPos / jfaSize, 0.0).rgb;
-                    rayColor += midEmission * emitStep * visibility;
-                }
-            }
-
-            t += stepSize;
-        }
-
-        if (visibility > 0.001 && c < (int)pc.maxCascades - 1)
-        {
-            float2 upperSpatial = (float2(spatial) + 0.5) / 2.0;
-
-            int child1 = a * 2;
-            int child2 = a * 2 + 1;
-
-            float3 upperLight1 = BilinearReadProbe(c + 1, upperSpatial, child1, W, H);
-            float3 upperLight2 = BilinearReadProbe(c + 1, upperSpatial, child2, W, H);
-
-            rayColor += (upperLight1 + upperLight2) * 0.5 * visibility;
-        }
-
-        WriteProbe(c, spatial, a, rayColor, H);
-        totalIrradiance += rayColor;
-    }
-
-    if (c == 0)
-    {
-        giOutput[spatial] = float4(totalIrradiance / float(rayCount), 1.0);
-    }
-}
+	const float invRays = 1.0 / float(BASE_RAYS);
+	giShR[spatial] = float4(shR * invRays, 1.0);
+	giShG[spatial] = float4(shG * invRays, 1.0);
+	giShB[spatial] = float4(shB * invRays, 1.0);
+}

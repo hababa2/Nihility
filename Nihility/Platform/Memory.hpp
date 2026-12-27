@@ -77,7 +77,7 @@ inline Type* MoveData(Type* dst, Type* src, U64 count)
 			while (count--)
 			{
 				new (dst--) Type(Move(*src));
-				if (!std::is_move_constructible_v<Type> && std::is_destructible_v<Type>) { src->~Type(); }
+				if (!IsMoveConstructible<Type> && IsDestructible<Type>) { src->~Type(); }
 				--src;
 			}
 
@@ -95,7 +95,7 @@ inline Type* MoveData(Type* dst, Type* src, U64 count)
 			while (count--)
 			{
 				new (dst++) Type(Move(*src));
-				if (!std::is_move_constructible_v<Type> && std::is_destructible_v<Type>) { src->~Type(); }
+				if (!IsMoveConstructible<Type> && IsDestructible<Type>) { src->~Type(); }
 				++src;
 			}
 
@@ -162,8 +162,11 @@ public:
 
 	static bool IsAllocated(void* pointer);
 
+	static void* AllocateRaw(U64 size);
+	static void FreeRaw(void* pointer) noexcept;
+
 	static void* AllocateAligned(U64 size, U64 alignment);
-	static void FreeAligned(void* pointer);
+	static void FreeAligned(void* pointer) noexcept;
 
 private:
 	static bool Initialize();
@@ -227,20 +230,70 @@ inline void Memory::Free(Type* pointer)
 	FreeInternal((void**)pointer);
 }
 
-enum class Align : U64 {};
+template<class Type>
+NH_NODISCARD inline Type* AllocateElements(U64 count)
+{
+	if (count == 0) { return nullptr; }
 
-NH_NODISCARD __declspec(allocator) void* operator new(U64 size);
-NH_NODISCARD __declspec(allocator) void* operator new[](U64 size);
-NH_NODISCARD __declspec(allocator) void* operator new(U64 size, Align alignment);
-NH_NODISCARD __declspec(allocator) void* operator new[](U64 size, Align alignment);
-void operator delete(void* ptr) noexcept;
-void operator delete[](void* ptr) noexcept;
-void operator delete(void* ptr, Align alignment) noexcept;
-void operator delete[](void* ptr, Align alignment) noexcept;
-void operator delete(void* ptr, U64 size) noexcept;
-void operator delete[](void* ptr, U64 size) noexcept;
-void operator delete(void* ptr, U64 size, Align alignment) noexcept;
-void operator delete[](void* ptr, U64 size, Align alignment) noexcept;
+	const U64 bytes = count * sizeof(Type);
+	if constexpr (alignof(Type) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+	{
+		return static_cast<Type*>(Memory::AllocateAligned(bytes, alignof(Type)));
+	}
+	else
+	{
+		return static_cast<Type*>(Memory::AllocateRaw(bytes));
+	}
+}
+
+template<class Type>
+inline void FreeElements(Type* pointer) noexcept
+{
+	if (!pointer) { return; }
+
+	if constexpr (alignof(Type) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+	{
+		Memory::FreeAligned(pointer);
+	}
+	else
+	{
+		Memory::FreeRaw(pointer);
+	}
+}
+
+template<class Type>
+inline void DestructElements(Type* pointer, U64 count) noexcept
+{
+	if constexpr (!IsTriviallyDestructible<Type>)
+	{
+		for (U64 i = 0; i < count; ++i)
+		{
+			pointer[i].~Type();
+		}
+	}
+}
+
+template<class Type>
+inline void RelocateElements(Type* dst, Type* src, U64 count) noexcept(IsTriviallyCopyable<Type> || IsNothrowMoveConstructible<Type>)
+{
+	if (count == 0 || dst == src) { return; }
+
+	if constexpr (IsTriviallyCopyable<Type>)
+	{
+		memmove(dst, src, count * sizeof(Type));
+	}
+	else
+	{
+		for (U64 i = 0; i < count; ++i)
+		{
+			new (dst + i) Type(Move(src[i]));
+			if constexpr (!IsTriviallyDestructible<Type>)
+			{
+				src[i].~Type();
+			}
+		}
+	}
+}
 
 template<typename T>
 struct Allocator
@@ -257,13 +310,28 @@ public:
 	{
 		if (n == 0) { return nullptr; }
 
-		T* p = static_cast<T*>(::operator new(n * sizeof(T)));
-		return p;
+		if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+		{
+			return static_cast<T*>(Memory::AllocateAligned(n * sizeof(T), alignof(T)));
+		}
+		else
+		{
+			return static_cast<T*>(Memory::AllocateRaw(n * sizeof(T)));
+		}
 	}
 
 	void deallocate(T* p, U64 n) noexcept
 	{
-		::operator delete(p);
+		if (!p) { return; }
+
+		if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+		{
+			Memory::FreeAligned(p);
+		}
+		else
+		{
+			Memory::FreeRaw(p);
+		}
 	}
 
 	bool operator==(const Allocator& other) const noexcept { return true; }

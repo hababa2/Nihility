@@ -1,18 +1,64 @@
 #include "UI.hpp"
 
 #include "Nihility.hpp"
-
 #include "Platform/Platform.hpp"
+#include "Platform/WindowsInclude.hpp"
 #include "Platform/Input.hpp"
 #include "Core/Time.hpp"
 #include "Core/Settings.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Resources/Font.hpp"
-
 #include "Rendering/VulkanInclude.hpp"
 #include "vma/vk_mem_alloc.h"
-#include "glm/gtc/matrix_transform.hpp"
 #include "enkiTS/TaskScheduler.h"
+
+#include <cctype>
+
+void UIText::Deserialize(DataReader& reader)
+{
+	text = reader.ReadString();
+
+	String fontName = reader.ReadString();
+	font = fontName.Empty() ? UI::GetFont() : Resources::Load<Font>(fontName);
+	if (!font) { font = UI::GetFont(); }
+
+	reader.Read(color);
+	reader.Read(alignment);
+	reader.Read(boldness);
+	reader.Read(fontSize);
+	reader.Read(wrapText);
+	reader.Read(autoFit);
+	reader.Read(minAutoFitSize);
+
+	wrappedText.Clear();
+	cachedLayoutWidth = -1.0f;
+}
+
+void UITextInput::Deserialize(DataReader& reader)
+{
+	text = reader.ReadString();
+	hintText = reader.ReadString();
+
+	String fontName = reader.ReadString();
+	font = fontName.Empty() ? UI::GetFont() : Resources::Load<Font>(fontName);
+	if (!font) { font = UI::GetFont(); }
+
+	reader.Read(textEntity);
+	reader.Read(caretEntity);
+	reader.Read(caretIndex);
+	reader.Read(type);
+
+	caretIndex = Math::Min(caretIndex, (U32)text.Length());
+	selectionAnchor = caretIndex;
+	selectionEntity = U32_MAX;
+	scrollOffset = 0.0f;
+	caretBlinkResetTime = 0.0;
+	isFocused = false;
+	isSelecting = false;
+}
+
+U32 UI::panelBufferCapacity[MaxFramesInFlight] = {};
+U32 UI::textBufferCapacity[MaxFramesInFlight] = {};
 
 U32 UI::currentGlobalZ = 100;
 
@@ -31,49 +77,108 @@ std::shared_ptr<Font> UI::font;
 U32 UI::focusedEntity = U32_MAX;
 U32 UI::hoveredEntity = U32_MAX;
 U32 UI::activeEntity = U32_MAX;
-bool UI::cursorChanged;
+bool UI::cursorChanged = false;
+bool UI::navigationActive = false;
+F32 UI::navRepeatTimer = 0.0f;
 
 Hashmap<String, Function<void()>> UI::registeredActions;
+U32 UI::actionDispatchDepth = 0;
+Vector<String> UI::deferredUnregisters;
 
 bool UI::Initialize()
 {
 	Logger::Trace("Initializing UI System...");
 
-	font = Resources::Load<Font>(L"arial");
+	font = Resources::Load<Font>("engine://fonts/arial.nhfont");
 
-	uiShader.Create("shaders/ui.slang");
-	textShader.Create("shaders/text.slang");
+	uiShader.Create("engine://shaders/ui.slang");
+	textShader.Create("engine://shaders/text.slang");
 
 	for (U32 i = 0; i < MaxFramesInFlight; ++i)
 	{
-		uiVertexBuffers[i] = Renderer::CreateBuffer(
-			sizeof(UIVertex) * 4 * MaxPanels,
-			VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-			VMA_MEMORY_USAGE_CPU_TO_GPU
-		);
-
-		uiIndexBuffers[i] = Renderer::CreateBuffer(
-			sizeof(U32) * 6 * MaxPanels,
-			VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-			VMA_MEMORY_USAGE_CPU_TO_GPU
-		);
-
-		textVertexBuffers[i] = Renderer::CreateBuffer(
-			sizeof(TextVertex) * 4 * MaxCharacters,
-			VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-			VMA_MEMORY_USAGE_CPU_TO_GPU
-		);
-
-		textIndexBuffers[i] = Renderer::CreateBuffer(
-			sizeof(U32) * 6 * MaxCharacters,
-			VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-			VMA_MEMORY_USAGE_CPU_TO_GPU
-		);
+		panelBufferCapacity[i] = 0;
+		textBufferCapacity[i] = 0;
+		EnsurePanelBufferCapacity(i, InitialPanelCapacity);
+		EnsureTextBufferCapacity(i, InitialCharacterCapacity);
 	}
 
+	Registry::RegisterComponent<UIRect>();
+	Registry::RegisterComponent<UIHierarchy>();
+	Registry::RegisterComponent<UIPanel>();
+	Registry::RegisterComponent<UIInteractable>();
+	Registry::RegisterComponent<UIIgnoreHitTest>();
+	Registry::RegisterComponent<UIHidden>();
+	Registry::RegisterComponent<UIEditorElement>();
+	Registry::RegisterComponent<UIWindow>();
+	Registry::RegisterComponent<UIResizable>();
+	Registry::RegisterComponent<UIScrollArea>();
+	Registry::RegisterComponent<UIClipMask>();
+	Registry::RegisterComponent<UIText>();
+	Registry::RegisterComponent<UITextInput>();
+	Registry::RegisterComponent<UICheckbox>();
+	Registry::RegisterComponent<UISlider>();
+	Registry::RegisterComponent<UILayoutGroup>();
+	Registry::RegisterComponent<UICollapsibleSection>();
+	Registry::RegisterComponent<UITabBar>();
 	Registry::RegisterComponentUpdate("UI", Update);
 
 	return true;
+}
+
+void UI::EnsurePanelBufferCapacity(U32 frame, U32 requiredPanels)
+{
+	if (requiredPanels <= panelBufferCapacity[frame]) { return; }
+
+	U32 newCapacity = Math::Max(InitialPanelCapacity, panelBufferCapacity[frame]);
+	while (newCapacity < requiredPanels) { newCapacity *= 2; }
+
+	if (panelBufferCapacity[frame] > 0)
+	{
+		Renderer::DestroyBuffer(uiVertexBuffers[frame]);
+		Renderer::DestroyBuffer(uiIndexBuffers[frame]);
+	}
+
+	uiVertexBuffers[frame] = Renderer::CreateBuffer(
+		sizeof(UIVertex) * 4 * newCapacity,
+		VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+		VMA_MEMORY_USAGE_CPU_TO_GPU
+	);
+
+	uiIndexBuffers[frame] = Renderer::CreateBuffer(
+		sizeof(U32) * 6 * newCapacity,
+		VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+		VMA_MEMORY_USAGE_CPU_TO_GPU
+	);
+
+	panelBufferCapacity[frame] = newCapacity;
+}
+
+void UI::EnsureTextBufferCapacity(U32 frame, U32 requiredChars)
+{
+	if (requiredChars <= textBufferCapacity[frame]) { return; }
+
+	U32 newCapacity = Math::Max(InitialCharacterCapacity, textBufferCapacity[frame]);
+	while (newCapacity < requiredChars) { newCapacity *= 2; }
+
+	if (textBufferCapacity[frame] > 0)
+	{
+		Renderer::DestroyBuffer(textVertexBuffers[frame]);
+		Renderer::DestroyBuffer(textIndexBuffers[frame]);
+	}
+
+	textVertexBuffers[frame] = Renderer::CreateBuffer(
+		sizeof(TextVertex) * 4 * newCapacity,
+		VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+		VMA_MEMORY_USAGE_CPU_TO_GPU
+	);
+
+	textIndexBuffers[frame] = Renderer::CreateBuffer(
+		sizeof(U32) * 6 * newCapacity,
+		VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+		VMA_MEMORY_USAGE_CPU_TO_GPU
+	);
+
+	textBufferCapacity[frame] = newCapacity;
 }
 
 void UI::Shutdown()
@@ -88,1034 +193,38 @@ void UI::Shutdown()
 		Renderer::DestroyBuffer(textIndexBuffers[i]);
 	}
 
+	font.reset();
 	uiShader.Destroy();
 	textShader.Destroy();
+	registeredActions.Clear();
+	deferredUnregisters.Clear();
 }
 
 void UI::Update()
 {
-	ResolveUnits();
-	UpdateInput();
-	UpdateLayouts();
-	UpdateVisuals();
-}
-
-void UI::ResolveUnits()
-{
-	glm::vec2 viewport = WindowSize();
-	F32 dpi = (F32)Settings::Dpi();
-
-	auto ResolveEntityLayout = [&](auto& self, U32 id, glm::vec2 parentSize, F32 parentFontSize, bool parentHidden, bool parentHitTestInvisible) -> void {
-		F32 currentFontSize = parentFontSize;
-
-		bool isHidden = parentHidden || Registry::HasComponent<UIHidden>(id);
-		bool isHitTestInvisible = parentHitTestInvisible || Registry::HasComponent<UIIgnoreHitTest>(id);
-
-		if (Registry::HasComponent<UIText>(id))
-		{
-			UIText& text = Registry::GetComponent<UIText>(id);
-			text.resolvedFontSize = UI::ResolveUIValue(text.fontSize, parentSize.y, parentSize, viewport, dpi, parentFontSize);
-
-			currentFontSize = text.resolvedFontSize;
-		}
-
-		glm::vec2 containerSize = { 0.0f, 0.0f };
-		if (Registry::HasComponent<UIRect>(id))
-		{
-			UIRect& rect = Registry::GetComponent<UIRect>(id);
-
-			rect.cascadedHidden = isHidden;
-			rect.cascadedHitTestInvisible = isHitTestInvisible;
-
-			F32 marginTop = ResolveUIValue(rect.marginTop, parentSize.x, parentSize, viewport, dpi, currentFontSize);
-			F32 marginRight = ResolveUIValue(rect.marginRight, parentSize.x, parentSize, viewport, dpi, currentFontSize);
-			F32 marginBottom = ResolveUIValue(rect.marginBottom, parentSize.x, parentSize, viewport, dpi, currentFontSize);
-			F32 marginLeft = ResolveUIValue(rect.marginLeft, parentSize.x, parentSize, viewport, dpi, currentFontSize);
-
-			glm::vec2 effectiveParentSize = {
-				glm::max(0.0f, parentSize.x - (marginLeft + marginRight)),
-				glm::max(0.0f, parentSize.y - (marginTop + marginBottom))
-			};
-
-			rect.resolvedSize.x = ResolveUIValue(rect.size.x, effectiveParentSize.x, parentSize, viewport, dpi, currentFontSize) - marginLeft - marginRight;
-			rect.resolvedSize.y = ResolveUIValue(rect.size.y, effectiveParentSize.y, parentSize, viewport, dpi, currentFontSize) - marginTop - marginBottom;
-
-			rect.resolvedPos.x = ResolveUIValue(rect.pos.x, effectiveParentSize.x, parentSize, viewport, dpi, currentFontSize) + marginLeft;
-			rect.resolvedPos.y = ResolveUIValue(rect.pos.y, effectiveParentSize.y, parentSize, viewport, dpi, currentFontSize) + marginTop;
-
-			containerSize = rect.resolvedSize;
-			parentSize = rect.resolvedSize;
-		}
-
-		if (Registry::HasComponent<UIText>(id))
-		{
-			UIText& text = Registry::GetComponent<UIText>(id);
-			std::shared_ptr<Font> font = UI::GetFont();
-
-			text.wrappedText = text.text;
-
-			if (text.autoFit && containerSize.x > 0.0f)
-			{
-				while (text.resolvedFontSize > text.minAutoFitSize)
-				{
-					F32 currentWidth = MeasureTextWidth(font, text.text, text.resolvedFontSize);
-					if (currentWidth <= containerSize.x) { break; }
-					text.resolvedFontSize -= 1.0f;
-				}
-
-				currentFontSize = text.resolvedFontSize;
-			}
-
-			if (text.wrapText && containerSize.x > 0.0f)
-			{
-				text.wrappedText = CalculateWrappedText(font, text.text, text.resolvedFontSize, containerSize.x);
-			}
-		}
-
-		if (Registry::GetSet<UIHierarchy>().Has(id))
-		{
-			for (Entity child : Registry::GetComponent<UIHierarchy>(id).children)
-			{
-				self(self, child.Id(), parentSize, currentFontSize, isHidden, isHitTestInvisible);
-			}
-		}
-	};
-
-	auto view = Registry::View<UIRect>();
-	for (U32 i = 0; i < view.Size(); ++i)
 	{
-		U32 id = view.GetEntity(i);
-
-		bool isRoot = true;
-		if (Registry::GetSet<UIHierarchy>().Has(id))
-		{
-			if (Registry::GetComponent<UIHierarchy>(id).parent.Id() != U32_MAX)
-			{
-				isRoot = false;
-			}
-		}
-
-		if (isRoot)
-		{
-			ResolveEntityLayout(ResolveEntityLayout, id, viewport, RootFontSize, false, false);
-		}
+		NH_PROFILE_CPU_SCOPE("UI::ResolveUnits", ProfilerColors::Carrot);
+		ResolveUnits();
+	}
+	{
+		NH_PROFILE_CPU_SCOPE("UI::UpdateInput", ProfilerColors::SunFlower);
+		UpdateInput();
+	}
+	{
+		NH_PROFILE_CPU_SCOPE("UI::UpdateLayouts", ProfilerColors::Orange);
+		UpdateLayouts();
+	}
+	{
+		NH_PROFILE_CPU_SCOPE("UI::UpdateVisuals", ProfilerColors::Pumpkin);
+		UpdateVisuals();
 	}
 }
 
-void UI::UpdateInput()
+
+namespace
 {
-	glm::vec2 mousePos = Input::MousePosition();
-
-	cursorChanged = false;
-	hoveredEntity = U32_MAX;
-	auto view = Registry::View<UIRect>();
-
-	Vector<U32> hits;
-	for (U32 i = 0; i < view.Size(); ++i)
+	void UpdateWindowZRecursive(U32 id, U32& baseZ)
 	{
-		hits.push_back(view.GetEntity(i));
-	}
-
-	std::sort(hits.begin(), hits.end(), [&view](U32 a, U32 b) {
-		return std::get<0>(view.Get(a)).zIndex > std::get<0>(view.Get(b)).zIndex;
-	});
-
-	for (U32 id : hits)
-	{
-		auto [rect] = view.Get(id);
-
-		if (rect.cascadedHidden || rect.cascadedHitTestInvisible) { continue; }
-
-		glm::vec2 pos = GetAbsoluteUIPosition(id);
-		Scissor scissor = GetAbsoluteScissor(id);
-
-		if (scissor.extent.x == 0 || scissor.extent.y == 0) { continue; }
-
-		bool insideScissor = mousePos.x >= scissor.offset.x &&
-			mousePos.x <= scissor.offset.x + scissor.extent.x &&
-			mousePos.y >= scissor.offset.y &&
-			mousePos.y <= scissor.offset.y + scissor.extent.y;
-
-		if (!insideScissor) { continue; }
-
-		if (mousePos.x >= pos.x && mousePos.x <= pos.x + rect.resolvedSize.x &&
-			mousePos.y >= pos.y && mousePos.y <= pos.y + rect.resolvedSize.y)
-		{
-			hoveredEntity = id;
-			break;
-		}
-	}
-
-	if (Input::OnButtonDown(ButtonCode::LeftMouse))
-	{
-		activeEntity = hoveredEntity;
-		focusedEntity = hoveredEntity;
-
-		U32 searchId = activeEntity;
-		while (searchId != U32_MAX)
-		{
-			if (Registry::HasComponent<UIWindow>(searchId))
-			{
-				BringWindowToFront(searchId);
-				break;
-			}
-
-			if (Registry::GetSet<UIHierarchy>().Has(searchId))
-			{
-				searchId = Registry::GetComponent<UIHierarchy>(searchId).parent.Id();
-			}
-			else { break; }
-		}
-	}
-
-	auto interactView = Registry::View<UIInteractable>();
-	for (U32 i = 0; i < interactView.Size(); ++i) { ProcessInteractable(interactView.GetEntity(i)); }
-
-	auto windowView = Registry::View<UIWindow>();
-	for (U32 i = 0; i < windowView.Size(); ++i) { ProcessWindow(windowView.GetEntity(i)); }
-
-	auto resizeView = Registry::View<UIResizable>();
-	for (U32 i = 0; i < resizeView.Size(); ++i) { ProcessResizable(resizeView.GetEntity(i)); }
-
-	auto scrollView = Registry::View<UIScrollArea>();
-	for (U32 i = 0; i < scrollView.Size(); ++i) { ProcessScrollArea(scrollView.GetEntity(i)); }
-
-	auto textInputView = Registry::View<UITextInput>();
-	for (U32 i = 0; i < textInputView.Size(); ++i) { ProcessTextInput(textInputView.GetEntity(i)); }
-
-	if (Input::OnButtonUp(ButtonCode::LeftMouse))
-	{
-		activeEntity = U32_MAX;
-	}
-
-	if (!cursorChanged) { Platform::SetCursorType(CursorType::Arrow); }
-}
-
-void UI::UpdateLayouts()
-{
-	auto winView = Registry::View<UIWindow, UIRect>();
-	for (U32 i = 0; i < winView.Size(); ++i)
-	{
-		U32 id = winView.GetEntity(i);
-		if (!winView.Matches(id)) { continue; }
-
-		auto [window, rect] = winView.Get(id);
-
-		if (window.bodyEntity != U32_MAX && Registry::HasComponent<UIRect>(window.bodyEntity))
-		{
-			UIRect& bodyRect = Registry::GetComponent<UIRect>(window.bodyEntity);
-
-			bodyRect.resolvedSize.x = rect.resolvedSize.x - WindowBorderWidth * 2.0f;
-			bodyRect.resolvedSize.y = rect.resolvedSize.y - window.titleBarHeight - WindowBorderWidth;
-		}
-	}
-
-	auto scrollView = Registry::View<UIScrollArea, UIRect>();
-	for (U32 i = 0; i < scrollView.Size(); ++i)
-	{
-		U32 id = scrollView.GetEntity(i);
-		if (!scrollView.Matches(id)) { continue; }
-
-		auto [scroll, maskRect] = scrollView.Get(id);
-
-		if (scroll.contentEntity != U32_MAX && Registry::HasComponent<UIRect>(scroll.contentEntity))
-		{
-			UIRect& contentRect = Registry::GetComponent<UIRect>(scroll.contentEntity);
-
-			F32 maxChildY = 0.0f;
-			if (Registry::GetSet<UIHierarchy>().Has(scroll.contentEntity))
-			{
-				for (Entity child : Registry::GetComponent<UIHierarchy>(scroll.contentEntity).children)
-				{
-					if (Registry::HasComponent<UIRect>(child.Id()))
-					{
-						UIRect& childRect = Registry::GetComponent<UIRect>(child.Id());
-						maxChildY = glm::max(maxChildY, childRect.resolvedPos.y + childRect.resolvedSize.y);
-					}
-				}
-			}
-
-			maxChildY += scroll.padding;
-
-			Scissor scissor = GetAbsoluteScissor(id);
-			F32 trueVisibleHeight = (F32)scissor.extent.y;
-
-			F32 maxScroll = glm::max(0.0f, maxChildY - trueVisibleHeight);
-
-			scroll.scrollOffset.y = glm::clamp(scroll.scrollOffset.y, -maxScroll, scroll.padding);
-			contentRect.resolvedPos.y = scroll.scrollOffset.y;
-
-			glm::vec2 pSize = GetParentSize(id);
-			glm::vec2 vp = WindowSize();
-			F32 dpi = (F32)Settings::Dpi();
-
-			SetUIValueFromPixels(contentRect.pos.y, contentRect.resolvedPos.y, pSize.x, pSize, vp, dpi, RootFontSize);
-		}
-	}
-
-	auto inputView = Registry::View<UITextInput, UIRect>();
-	for (U32 i = 0; i < inputView.Size(); ++i)
-	{
-		U32 id = inputView.GetEntity(i);
-		if (!inputView.Matches(id)) { continue; }
-
-		auto [input, rootRect] = inputView.Get(id);
-
-		if (input.textEntity != U32_MAX && input.caretEntity != U32_MAX)
-		{
-			auto& textComp = Registry::GetComponent<UIText>(input.textEntity);
-			auto& textRect = Registry::GetComponent<UIRect>(input.textEntity);
-			auto& caretRect = Registry::GetComponent<UIRect>(input.caretEntity);
-			auto& caretPanel = Registry::GetComponent<UIPanel>(input.caretEntity);
-
-			input.caretIndex = glm::clamp(input.caretIndex, 0u, (U32)input.text.length());
-
-			F32 cursorPixelOffset = GetTextWidthUpToIndex(textComp, input.caretIndex);
-
-			F32 leftPadding = 6.0f;
-			F32 rightPadding = 12.0f;
-			F32 visibleWidth = rootRect.resolvedSize.x - leftPadding - rightPadding;
-			F32 visualCursorX = cursorPixelOffset - input.scrollOffset;
-
-			if (visualCursorX > visibleWidth)
-			{
-				input.scrollOffset = cursorPixelOffset - visibleWidth;
-			}
-			else if (visualCursorX < 0.0f)
-			{
-				input.scrollOffset = cursorPixelOffset;
-			}
-
-			F32 totalTextWidth = GetTextWidthUpToIndex(textComp, (U32)textComp.text.length());
-			F32 maxScroll = std::max(0.0f, totalTextWidth - visibleWidth);
-			input.scrollOffset = std::clamp(input.scrollOffset, 0.0f, maxScroll);
-
-			textRect.resolvedPos.x = leftPadding - input.scrollOffset;
-			caretRect.resolvedPos.x = textRect.resolvedPos.x + cursorPixelOffset;
-
-			if (focusedEntity == id)
-			{
-				F32 blinkRate = 0.53f;
-				bool showCaret = fmod(Time::AbsoluteTime(), blinkRate * 2.0) < blinkRate;
-				caretPanel.color.a = showCaret ? 1.0f : 0.0f;
-			}
-			else
-			{
-				caretPanel.color.a = 0.0f;
-			}
-		}
-	}
-}
-
-void UI::ProcessInteractable(U32 id)
-{
-	UIInteractable& interactable = Registry::GetComponent<UIInteractable>(id);
-
-	bool isCurrentlyHovered = (id == hoveredEntity);
-	if (isCurrentlyHovered && !interactable.isHovered)
-	{
-		interactable.isHovered = true;
-		if (interactable.onHoverEnterName.size()) { UI::TriggerAction(interactable.onHoverEnterName); }
-	}
-	else if (!isCurrentlyHovered && interactable.isHovered)
-	{
-		interactable.isHovered = false;
-		if (interactable.onHoverExitName.size()) { UI::TriggerAction(interactable.onHoverExitName); }
-	}
-
-	if (id == activeEntity)
-	{
-		interactable.isPressed = true;
-
-		if (Input::OnButtonUp(ButtonCode::LeftMouse))
-		{
-			interactable.isPressed = false;
-
-			if (isCurrentlyHovered && interactable.onClickName.size()) { UI::TriggerAction(interactable.onClickName); }
-		}
-	}
-	else
-	{
-		interactable.isPressed = false;
-	}
-}
-
-void UI::ProcessScrollArea(U32 id)
-{
-	UIScrollArea& scroll = Registry::GetComponent<UIScrollArea>(id);
-
-	bool isHovered = false;
-	U32 searchId = hoveredEntity;
-	while (searchId != U32_MAX)
-	{
-		if (searchId == id) { isHovered = true; break; }
-		if (Registry::GetSet<UIHierarchy>().Has(searchId))
-		{
-			searchId = Registry::GetComponent<UIHierarchy>(searchId).parent.Id();
-		}
-		else { break; }
-	}
-
-	if (isHovered)
-	{
-		F32 wheelDelta = (F32)Input::MouseWheelDelta();
-		if (wheelDelta != 0.0f)
-		{
-			scroll.scrollOffset.y += wheelDelta * scroll.scrollSpeed;
-		}
-	}
-}
-
-void UI::ProcessTextInput(U32 id)
-{
-	UITextInput& input = Registry::GetComponent<UITextInput>(id);
-	UIText& text = Registry::GetComponent<UIText>(input.textEntity);
-
-	if (id == hoveredEntity)
-	{
-		cursorChanged = true;
-		Platform::SetCursorType(CursorType::IBeam);
-	}
-
-	if (Input::OnButtonDown(ButtonCode::LeftMouse))
-	{
-		Input::GetAndClearTextInputQueue();
-
-		if (id == hoveredEntity)
-		{
-			focusedEntity = id;
-			input.isFocused = true;
-
-			if (input.textEntity != U32_MAX && Registry::HasComponent<UIText>(input.textEntity))
-			{
-				glm::vec2 mousePos = Input::MousePosition();
-				glm::vec2 textAbsPos = GetAbsoluteUIPosition(input.textEntity);
-				F32 localMouseX = glm::max(0.0f, mousePos.x - textAbsPos.x);
-
-				text.text = input.text;
-				input.caretIndex = CalculateCursorIndexFromMouse(Registry::GetComponent<UIText>(input.textEntity), localMouseX);
-			}
-		}
-		else if (id == focusedEntity)
-		{
-			focusedEntity = U32_MAX;
-			input.isFocused = false;
-		}
-	}
-
-	if (id == focusedEntity)
-	{
-		Vector<C> charQueue = Input::GetAndClearTextInputQueue();
-		for (C c : charQueue)
-		{
-			if (input.text.length() < input.MaxLength)
-			{
-				input.text.insert(input.text.begin() + input.caretIndex, c);
-				input.caretIndex++;
-			}
-		}
-
-		if (Input::OnButtonDown(ButtonCode::Back) || Input::OnButtonRepeat(ButtonCode::Back))
-		{
-			if (input.caretIndex > 0)
-			{
-				input.text.erase(input.text.begin() + (input.caretIndex - 1));
-				input.caretIndex--;
-			}
-		}
-
-		if (Input::OnButtonDown(ButtonCode::Delete) || Input::OnButtonRepeat(ButtonCode::Delete))
-		{
-			if (input.caretIndex < input.text.length())
-			{
-				input.text.erase(input.text.begin() + input.caretIndex);
-			}
-		}
-
-		if (Input::OnButtonDown(ButtonCode::Left) || Input::OnButtonRepeat(ButtonCode::Left))
-		{
-			if (input.caretIndex > 0) { input.caretIndex--; }
-		}
-
-		if (Input::OnButtonDown(ButtonCode::Right) || Input::OnButtonRepeat(ButtonCode::Right))
-		{
-			if (input.caretIndex < input.text.length()) { input.caretIndex++; }
-		}
-
-		if (input.text.empty())
-		{
-			text.text = input.hintText;
-			text.color = { 0.3f, 0.3f, 0.3f, 1.0f };
-		}
-		else
-		{
-			text.text = input.text;
-			text.color = { 1.0f, 1.0f, 1.0f, 1.0f };
-		}
-
-		Input::ConsumeInput();
-	}
-}
-
-void UI::ProcessResizable(U32 id)
-{
-	UIResizable& resizable = Registry::GetComponent<UIResizable>(id);
-	UIRect& rect = Registry::GetComponent<UIRect>(id);
-	glm::vec2 pos = GetAbsoluteUIPosition(id);
-	glm::vec2 mousePos = Input::MousePosition();
-
-	bool isInside = (id == hoveredEntity || id == activeEntity);
-	if (!isInside) { return; }
-
-	bool onRightEdge = (mousePos.x > (pos.x + rect.resolvedSize.x - resizable.edgeThickness)) && isInside;
-	bool onLeftEdge = (mousePos.x < (pos.x + resizable.edgeThickness)) && isInside;
-	bool onBottomEdge = (mousePos.y > (pos.y + rect.resolvedSize.y - resizable.edgeThickness)) && isInside;
-	bool onTopEdge = (mousePos.y < (pos.y + resizable.edgeThickness)) && isInside;
-
-	if (Input::OnButtonDown(ButtonCode::LeftMouse) && (onRightEdge || onLeftEdge || onBottomEdge || onTopEdge))
-	{
-		resizable.isDragging = true;
-		resizable.draggingRight = onRightEdge;
-		resizable.draggingLeft = onLeftEdge;
-		resizable.draggingBottom = onBottomEdge;
-		resizable.draggingTop = onTopEdge;
-	}
-
-	HandleCursor(resizable, onRightEdge, onLeftEdge, onBottomEdge, onTopEdge);
-
-	if (resizable.isDragging)
-	{
-		glm::vec2 delta = Input::MouseDelta();
-
-		if (resizable.draggingRight)
-		{
-			rect.resolvedSize.x += delta.x;
-		}
-
-		if (resizable.draggingLeft)
-		{
-			F32 limitDelta = glm::min(delta.x, rect.resolvedSize.x - resizable.minSize.x);
-			rect.resolvedPos.x += limitDelta;
-			rect.resolvedSize.x -= limitDelta;
-		}
-
-		if (resizable.draggingBottom)
-		{
-			rect.resolvedSize.y += delta.y;
-		}
-
-		if (resizable.draggingTop)
-		{
-			F32 limitDelta = glm::min(delta.y, rect.resolvedSize.y - resizable.minSize.y);
-			rect.resolvedPos.y += limitDelta;
-			rect.resolvedSize.y -= limitDelta;
-		}
-
-		rect.resolvedSize = glm::clamp(rect.resolvedSize, resizable.minSize, resizable.maxSize);
-
-		glm::vec2 pSize = GetParentSize(id);
-		glm::vec2 vp = WindowSize();
-		F32 dpi = (F32)Settings::Dpi();
-
-		F32 mT = UI::ResolveUIValue(rect.marginTop, pSize.y, pSize, vp, dpi, RootFontSize);
-		F32 mR = UI::ResolveUIValue(rect.marginRight, pSize.x, pSize, vp, dpi, RootFontSize);
-		F32 mB = UI::ResolveUIValue(rect.marginBottom, pSize.y, pSize, vp, dpi, RootFontSize);
-		F32 mL = UI::ResolveUIValue(rect.marginLeft, pSize.x, pSize, vp, dpi, RootFontSize);
-
-		glm::vec2 effectivePSize = {
-			std::max(0.0f, pSize.x - (mL + UI::ResolveUIValue(rect.marginRight, pSize.x, pSize, vp, dpi, RootFontSize))),
-			std::max(0.0f, pSize.y - (mT + UI::ResolveUIValue(rect.marginBottom, pSize.y, pSize, vp, dpi, RootFontSize)))
-		};
-
-		SetUIValueFromPixels(rect.size.x, rect.resolvedSize.x + mR + mL, pSize.x, pSize, vp, dpi, RootFontSize);
-		SetUIValueFromPixels(rect.size.y, rect.resolvedSize.y + mT + mB, pSize.y, pSize, vp, dpi, RootFontSize);
-		SetUIValueFromPixels(rect.pos.x, rect.resolvedPos.x - mL, pSize.x, pSize, vp, dpi, RootFontSize);
-		SetUIValueFromPixels(rect.pos.y, rect.resolvedPos.y - mT, pSize.y, pSize, vp, dpi, RootFontSize);
-
-		if (Input::OnButtonUp(ButtonCode::LeftMouse))
-		{
-			resizable.isDragging = false;
-		}
-	}
-}
-
-void UI::ProcessWindow(U32 id)
-{
-	UIWindow& window = Registry::GetComponent<UIWindow>(id);
-	UIRect& rect = Registry::GetComponent<UIRect>(id);
-	glm::vec2 pos = GetAbsoluteUIPosition(id);
-	glm::vec2 mousePos = Input::MousePosition();
-
-	F32 resizeOffset = 0.0f;
-	if (Registry::HasComponent<UIResizable>(id))
-	{
-		resizeOffset = Registry::GetComponent<UIResizable>(id).edgeThickness;
-	}
-
-	if (Input::OnButtonDown(ButtonCode::LeftMouse) && activeEntity == id)
-	{
-		if (mousePos.y >= pos.y + resizeOffset && mousePos.y <= pos.y + window.titleBarHeight &&
-			mousePos.x >= pos.x + resizeOffset && mousePos.x <= pos.x + rect.resolvedSize.x - resizeOffset)
-		{
-			window.isDragging = true;
-			window.dragOffset = mousePos - rect.resolvedPos;
-		}
-	}
-
-	if (window.isDragging)
-	{
-		glm::vec2 newPixelPos = mousePos - window.dragOffset;
-
-		glm::vec2 pSize = GetParentSize(id);
-		glm::vec2 vp = WindowSize();
-		F32 dpi = (F32)Settings::Dpi();
-
-		F32 mL = UI::ResolveUIValue(rect.marginLeft, pSize.x, pSize, vp, dpi, RootFontSize);
-		F32 mT = UI::ResolveUIValue(rect.marginTop, pSize.y, pSize, vp, dpi, RootFontSize);
-
-		glm::vec2 effectivePSize = {
-			std::max(0.0f, pSize.x - (mL + UI::ResolveUIValue(rect.marginRight, pSize.x, pSize, vp, dpi, RootFontSize))),
-			std::max(0.0f, pSize.y - (mT + UI::ResolveUIValue(rect.marginBottom, pSize.y, pSize, vp, dpi, RootFontSize)))
-		};
-
-		SetUIValueFromPixels(rect.pos.x, newPixelPos.x - mL, pSize.x, pSize, vp, dpi, RootFontSize);
-		SetUIValueFromPixels(rect.pos.y, newPixelPos.y - mT, pSize.y, pSize, vp, dpi, RootFontSize);
-
-		rect.resolvedPos = newPixelPos;
-
-		if (Input::OnButtonUp(ButtonCode::LeftMouse))
-		{
-			window.isDragging = false;
-		}
-	}
-}
-
-void UI::HandleCursor(const UIResizable& resizable, bool onRightEdge, bool onLeftEdge, bool onBottomEdge, bool onTopEdge)
-{
-	cursorChanged |= resizable.isDragging || onRightEdge || onLeftEdge || onBottomEdge || onTopEdge;
-
-	if (resizable.isDragging)
-	{
-		if (resizable.draggingRight)
-		{
-			if (resizable.draggingTop)
-			{
-				Platform::SetCursorType(CursorType::ResizeNESW);
-			}
-			else if (resizable.draggingBottom)
-			{
-				Platform::SetCursorType(CursorType::ResizeNWSE);
-			}
-			else
-			{
-				Platform::SetCursorType(CursorType::ResizeEW);
-			}
-		}
-		else if (resizable.draggingLeft)
-		{
-			if (resizable.draggingTop)
-			{
-				Platform::SetCursorType(CursorType::ResizeNWSE);
-			}
-			else if (resizable.draggingBottom)
-			{
-				Platform::SetCursorType(CursorType::ResizeNESW);
-			}
-			else
-			{
-				Platform::SetCursorType(CursorType::ResizeEW);
-			}
-		}
-		else if (resizable.draggingBottom)
-		{
-			Platform::SetCursorType(CursorType::ResizeNS);
-		}
-		else if (resizable.draggingTop)
-		{
-			Platform::SetCursorType(CursorType::ResizeNS);
-		}
-	}
-	else
-	{
-		if (onRightEdge)
-		{
-			if (onTopEdge)
-			{
-				Platform::SetCursorType(CursorType::ResizeNESW);
-			}
-			else if (onBottomEdge)
-			{
-				Platform::SetCursorType(CursorType::ResizeNWSE);
-			}
-			else
-			{
-				Platform::SetCursorType(CursorType::ResizeEW);
-			}
-		}
-		else if (onLeftEdge)
-		{
-			if (onTopEdge)
-			{
-				Platform::SetCursorType(CursorType::ResizeNWSE);
-			}
-			else if (onBottomEdge)
-			{
-				Platform::SetCursorType(CursorType::ResizeNESW);
-			}
-			else
-			{
-				Platform::SetCursorType(CursorType::ResizeEW);
-			}
-		}
-		else if (onBottomEdge)
-		{
-			Platform::SetCursorType(CursorType::ResizeNS);
-		}
-		else if (onTopEdge)
-		{
-			Platform::SetCursorType(CursorType::ResizeNS);
-		}
-	}
-}
-
-void UI::UpdateVisuals()
-{
-	auto view = Registry::View<UIRect>();
-	if (view.Size() == 0) { return; }
-
-	Vector<U32> sortedIds;
-	sortedIds.reserve(view.Size());
-	for (U32 i = 0; i < view.Size(); ++i)
-	{
-		if (view.Matches(view.GetEntity(i))) sortedIds.push_back(view.GetEntity(i));
-	}
-
-	std::sort(sortedIds.begin(), sortedIds.end(), [&view](U32 a, U32 b) {
-		return std::get<0>(view.Get(a)).zIndex < std::get<0>(view.Get(b)).zIndex;
-	});
-
-	U32 frame = Renderer::FrameIndex();
-	Vector<UIDrawCmd>& commands = drawCommands[frame];
-	commands.clear();
-
-	Vector<UIVertex> panelVertices;
-	Vector<U32> panelIndices;
-
-	Vector<TextVertex> textVertices;
-	Vector<U32> textIndices;
-
-	glm::vec vp = WindowSize();
-	F32 physicalAspect = vp.x / vp.y;
-	F32 virtualWidth = 1080.0f * physicalAspect;
-	glm::mat4 uiProjection = glm::ortho(0.0f, vp.x, 0.0f, vp.y, -1.0f, 1.0f);
-
-	UIDrawCmd currentCmd{};
-	currentCmd.scissor = { { 0, 0 }, { 1920, 1080 } };
-
-	auto ProcessBatch = [&](UIDrawType type, const Scissor& clipRect, U32 currentIndexOffset) {
-		bool scissorChanged = clipRect.offset.x != currentCmd.scissor.offset.x || clipRect.extent.x != currentCmd.scissor.extent.x ||
-			clipRect.offset.y != currentCmd.scissor.offset.y || clipRect.extent.y != currentCmd.scissor.extent.y;
-		bool typeChanged = type != currentCmd.type;
-
-		if (scissorChanged || typeChanged)
-		{
-			if (currentCmd.indexCount > 0) { commands.push_back(currentCmd); }
-			currentCmd = {};
-			currentCmd.type = type;
-			currentCmd.scissor = clipRect;
-			currentCmd.indexOffset = currentIndexOffset;
-		}
-	};
-
-	for (U32 id : sortedIds)
-	{
-		UIRect& rect = Registry::GetComponent<UIRect>(id);
-
-		if (rect.cascadedHidden) { continue; }
-
-		Scissor clipRect = GetAbsoluteScissor(id);
-		if (clipRect.extent.x == 0 || clipRect.extent.y == 0) { continue; }
-
-		glm::vec2 absPos = GetAbsoluteUIPosition(id);
-
-		if (Registry::HasComponent<UIPanel>(id))
-		{
-			ProcessBatch(UIDrawType::Panel, clipRect, (U32)panelIndices.size());
-			auto& panel = Registry::GetComponent<UIPanel>(id);
-
-			U32 vertexOffset = (U32)panelVertices.size();
-
-			glm::vec2 bl = uiProjection * glm::vec4(absPos, 0.0f, 1.0f);
-			glm::vec2 tr = uiProjection * glm::vec4(absPos + rect.resolvedSize, 0.0f, 1.0f);
-
-			panelVertices.push_back({ { bl.x, bl.y }, { 0.0f, 0.0f }, panel.color, panel.textureId });
-			panelVertices.push_back({ { tr.x, bl.y }, { 1.0f, 0.0f }, panel.color, panel.textureId });
-			panelVertices.push_back({ { tr.x, tr.y }, { 1.0f, 1.0f }, panel.color, panel.textureId });
-			panelVertices.push_back({ { bl.x, tr.y }, { 0.0f, 1.0f }, panel.color, panel.textureId });
-
-			panelIndices.push_back(vertexOffset + 0);
-			panelIndices.push_back(vertexOffset + 1);
-			panelIndices.push_back(vertexOffset + 2);
-			panelIndices.push_back(vertexOffset + 2);
-			panelIndices.push_back(vertexOffset + 3);
-			panelIndices.push_back(vertexOffset + 0);
-
-			currentCmd.indexCount += 6;
-		}
-
-		if (Registry::HasComponent<UIText>(id))
-		{
-			ProcessBatch(UIDrawType::Text, clipRect, (U32)textIndices.size());
-			auto& text = Registry::GetComponent<UIText>(id);
-
-			GenerateTextData(absPos, uiProjection, text, textVertices, textIndices, currentCmd);
-		}
-	}
-
-	if (currentCmd.indexCount > 0) { commands.push_back(currentCmd); }
-
-	if (!panelVertices.empty())
-	{
-		uiVertexBuffers[frame].Write(panelVertices.data(), panelVertices.size() * sizeof(UIVertex));
-		uiIndexBuffers[frame].Write(panelIndices.data(), panelIndices.size() * sizeof(U32));
-	}
-
-	if (!textVertices.empty())
-	{
-		textVertexBuffers[frame].Write(textVertices.data(), textVertices.size() * sizeof(TextVertex));
-		textIndexBuffers[frame].Write(textIndices.data(), textIndices.size() * sizeof(U32));
-	}
-}
-
-void UI::GenerateTextData(const glm::vec2& absPos, const glm::mat4& uiProjection, const UIText& textComp, Vector<TextVertex>& outVertices, Vector<U32>& outIndices, UIDrawCmd& command)
-{
-	if (textComp.text.empty() || !textComp.font) { return; }
-
-	U32 vertexOffset = (U32)outVertices.size();
-
-	F32 scale = textComp.resolvedFontSize / (F32)textComp.font->GlyphSize();
-
-	F32 textWidth = GetTextWidth(textComp);
-	F32 startX = absPos.x;
-
-	if (textComp.alignment == TextAlignment::Center)
-	{
-		startX -= (textWidth) * 0.5f;
-	}
-	else if (textComp.alignment == TextAlignment::Right)
-	{
-		startX -= (textWidth);
-	}
-
-	F32 cursorX = startX;
-	F32 cursorY = absPos.y;
-
-	glm::vec2 textPosition = glm::vec2{ (F32)textComp.font->GlyphSize(), (F32)textComp.font->GlyphSize() } / glm::vec2{ (F32)textComp.font->GetTexture()->Width(), (F32)textComp.font->GetTexture()->Height() };
-	glm::vec2 textPadding = glm::vec2{ 1.0f } / glm::vec2{ (F32)textComp.font->GetTexture()->Width(), (F32)textComp.font->GetTexture()->Height() };
-
-	F32 halfTexelX = 0.5f / textComp.font->GetTexture()->Width();
-	F32 halfTexelY = 0.5f / textComp.font->GetTexture()->Height();
-
-	U8 prev = 255;
-
-	for (C c : textComp.text)
-	{
-		U8 index = c - 32;
-		const Glyph& glyph = textComp.font->GetGlyph(index);
-
-		F32 kern = 0.0f;
-
-		if (c == '\n')
-		{
-			cursorX = startX;
-			cursorY += textComp.resolvedFontSize;
-			prev = 255;
-			continue;
-		}
-		else if (c != ' ')
-		{
-			if (prev != 255)
-			{
-				kern = textComp.font->glyphs[prev - 32].kerning[c - 32];
-			}
-
-			F32 left = cursorX - (glyph.x * scale);
-			F32 right = cursorX + (textComp.resolvedFontSize) - (glyph.x * scale);
-			F32 bottom = cursorY + textComp.resolvedFontSize + glyph.y * scale;
-			F32 top = cursorY + glyph.y * scale;
-
-			glm::vec2 tl = uiProjection * glm::vec4(left, top, 0.0f, 1.0f);
-			glm::vec2 tr = uiProjection * glm::vec4(right, top, 0.0f, 1.0f);
-			glm::vec2 br = uiProjection * glm::vec4(right, bottom, 0.0f, 1.0f);
-			glm::vec2 bl = uiProjection * glm::vec4(left, bottom, 0.0f, 1.0f);
-
-			glm::vec2 texPos = { (F32)(index % 8), (F32)(index / 8) };
-			glm::vec2 uv = texPos * textPosition + (texPos + glm::vec2{ 1.0f }) * textPadding;
-
-			outVertices.push_back({ tl, { uv.x + halfTexelX, uv.y + halfTexelY }, textComp.color, textComp.boldness, textComp.font->TextureId() });
-			outVertices.push_back({ tr, { textPosition.x + uv.x - halfTexelX, uv.y + halfTexelY }, textComp.color, textComp.boldness, textComp.font->TextureId() });
-			outVertices.push_back({ br, { textPosition.x + uv.x - halfTexelX, textPosition.y + uv.y - halfTexelY }, textComp.color, textComp.boldness, textComp.font->TextureId() });
-			outVertices.push_back({ bl, { uv.x + halfTexelX, textPosition.y + uv.y - halfTexelY }, textComp.color, textComp.boldness, textComp.font->TextureId() });
-
-			outIndices.push_back(vertexOffset + 0);
-			outIndices.push_back(vertexOffset + 1);
-			outIndices.push_back(vertexOffset + 2);
-			outIndices.push_back(vertexOffset + 2);
-			outIndices.push_back(vertexOffset + 3);
-			outIndices.push_back(vertexOffset + 0);
-
-			vertexOffset += 4;
-			command.indexCount += 6;
-		}
-
-		cursorX += (glyph.advance + kern) * scale;
-
-		prev = c;
-	}
-}
-
-F32 UI::GetTextWidth(const UIText& textComp)
-{
-	if (textComp.text.empty() || !textComp.font) { return 0.0f; }
-
-	F32 currentLineWidth = 0.0f;
-	F32 maxLineWidth = 0.0f;
-	F32 scale = textComp.resolvedFontSize / (F32)textComp.font->GlyphSize();
-	U8 prev = 255;
-
-	for (C c : textComp.text)
-	{
-		if (c == '\n')
-		{
-			maxLineWidth = glm::max(maxLineWidth, currentLineWidth);
-			currentLineWidth = 0.0f;
-			prev = 255;
-			continue;
-		}
-
-		U8 index = c - 32;
-		F32 kern = (prev != 255 && c != ' ') ? textComp.font->glyphs[prev - 32].kerning[index] : 0.0f;
-
-		currentLineWidth += (textComp.font->GetGlyph(index).advance + kern) * scale;
-		prev = c;
-	}
-
-	return glm::max(maxLineWidth, currentLineWidth);
-}
-
-F32 UI::GetTextWidthUpToIndex(const UIText& textComp, U32 stopIndex)
-{
-	if (textComp.text.empty() || !textComp.font || stopIndex == 0) { return 0.0f; }
-
-	glm::vec2 vp = WindowSize();
-	F32 scale = textComp.resolvedFontSize / (F32)textComp.font->GlyphSize();
-	F32 width = 0.0f;
-	U8 prev = 255;
-
-	U32 limit = glm::min(stopIndex, (U32)textComp.text.length());
-
-	for (U32 i = 0; i < limit; ++i)
-	{
-		C c = textComp.text[i];
-		U8 index = c - 32;
-		F32 kern = (prev != 255 && c != ' ') ? textComp.font->glyphs[prev - 32].kerning[c - 32] : 0.0f;
-
-		width += (textComp.font->GetGlyph(index).advance + kern) * scale;
-		prev = c;
-	}
-
-	return width;
-}
-
-U32 UI::CalculateCursorIndexFromMouse(const UIText& textComp, F32 localMouseX)
-{
-	if (textComp.text.empty() || !textComp.font) { return 0; }
-
-	glm::vec2 vp = WindowSize();
-	F32 aspectCorrectionX = (vp.y * 1920.0f) / (vp.x * 1080.0f);
-	F32 scale = textComp.resolvedFontSize / (F32)textComp.font->GlyphSize();
-	F32 currentX = 0.0f;
-	U8 prev = 255;
-
-	for (U32 i = 0; i < textComp.text.length(); ++i)
-	{
-		C c = textComp.text[i];
-		U8 index = c - 32;
-		F32 kern = (prev != 255 && c != ' ') ? textComp.font->glyphs[prev - 32].kerning[c - 32] : 0.0f;
-
-		F32 charWidth = (textComp.font->GetGlyph(index).advance + kern) * scale * aspectCorrectionX;
-
-		if (localMouseX <= currentX + (charWidth * 0.5f)) { return i; }
-
-		currentX += charWidth;
-		prev = c;
-	}
-
-	return (U32)textComp.text.length();
-}
-
-F32 UI::MeasureTextWidth(std::shared_ptr<Font> font, const String& text, F32 fontSize)
-{
-	if (text.empty() || !font) { return 0.0f; }
-
-	F32 currentLineWidth = 0.0f;
-	F32 maxLineWidth = 0.0f;
-	F32 scale = fontSize / (F32)font->GlyphSize();
-	U8 prev = 255;
-
-	for (C c : text)
-	{
-		if (c == '\n')
-		{
-			maxLineWidth = glm::max(maxLineWidth, currentLineWidth);
-			currentLineWidth = 0.0f;
-			prev = 255;
-			continue;
-		}
-
-		U8 index = c - 32;
-		F32 kern = (prev != 255 && c != ' ') ? font->glyphs[prev - 32].kerning[index] : 0.0f;
-
-		currentLineWidth += (font->GetGlyph(index).advance + kern) * scale;
-		prev = c;
-	}
-
-	return glm::max(maxLineWidth, currentLineWidth);
-}
-
-String UI::CalculateWrappedText(std::shared_ptr<Font> font, const String& text, F32 fontSize, F32 maxWidth)
-{
-	std::istringstream words(text);
-	String word;
-	String currentLine = "";
-	String finalResult = "";
-
-	while (words >> word)
-	{
-		String testLine = currentLine.empty() ? word : currentLine + " " + word;
-		F32 testWidth = MeasureTextWidth(font, testLine, fontSize);
-
-		if (testWidth > maxWidth && !currentLine.empty())
-		{
-			finalResult += currentLine + "\n";
-			currentLine = word;
-		}
-		else
-		{
-			currentLine = testLine;
-		}
-	}
-
-	finalResult += currentLine;
-	return finalResult;
-}
-
-void UI::BringWindowToFront(U32 windowId)
-{
-	currentGlobalZ += 100;
-	U32 baseZ = currentGlobalZ;
-
-	auto UpdateZ = [&](auto& self, U32 id) -> void {
 		if (Registry::HasComponent<UIRect>(id))
 		{
 			Registry::GetComponent<UIRect>(id).zIndex = baseZ++;
@@ -1125,164 +234,176 @@ void UI::BringWindowToFront(U32 windowId)
 		{
 			for (Entity child : Registry::GetComponent<UIHierarchy>(id).children)
 			{
-				self(self, child.Id());
+				if (child.Valid() && Registry::IsAlive(child.Id()))
+				{
+					UpdateWindowZRecursive(child.Id(), baseZ);
+				}
 			}
 		}
-	};
+	}
 
-	UpdateZ(UpdateZ, windowId);
+	void AssignZOrderRecursive(SparseSet<UIHierarchy>& hierarchySet, U32 id, U32 z)
+	{
+		if (Registry::HasComponent<UIRect>(id))
+		{
+			Registry::GetComponent<UIRect>(id).zIndex = z;
+		}
+
+		if (hierarchySet.Has(id))
+		{
+			for (Entity child : hierarchySet.Get(id).children)
+			{
+				if (child.Valid() && Registry::IsAlive(child.Id()))
+				{
+					AssignZOrderRecursive(hierarchySet, child.Id(), z + 1);
+				}
+			}
+		}
+	}
+}
+
+void UI::BringWindowToFront(U32 windowId)
+{
+	currentGlobalZ += 100;
+	U32 baseZ = currentGlobalZ;
+	UpdateWindowZRecursive(windowId, baseZ);
 }
 
 void UI::RegisterAction(const String& name, Function<void()> callback)
 {
+	if (name.Empty()) { return; }
+
+	if (!deferredUnregisters.Empty())
+	{
+		deferredUnregisters.RemoveAll([&](const String& pending) { return pending == name; });
+	}
+
 	registeredActions[name] = Move(callback);
+}
+
+void UI::UnregisterAction(const String& name)
+{
+	if (name.Empty()) { return; }
+
+	if (actionDispatchDepth > 0)
+	{
+		deferredUnregisters.Push(name);
+	}
+	else
+	{
+		registeredActions.Remove(name);
+	}
+}
+
+void UI::UnloadModuleActions(void* nativeModuleHandle)
+{
+	if (!nativeModuleHandle) { return; }
+
+	const HMODULE targetModule = static_cast<HMODULE>(nativeModuleHandle);
+	Vector<String> toRemove;
+
+	for (const Hashmap<String, Function<void()>>::Entry& entry : registeredActions)
+	{
+		const void* addr = entry.value.CodeAddress();
+		if (!addr) { continue; }
+
+		HMODULE ownerModule = nullptr;
+		if (GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCWSTR>(addr),
+			&ownerModule))
+		{
+			if (ownerModule == targetModule)
+			{
+				toRemove.Push(entry.key);
+			}
+		}
+	}
+
+	for (const String& name : toRemove)
+	{
+		registeredActions.Remove(name);
+	}
+
+	if (!deferredUnregisters.Empty() && !toRemove.Empty())
+	{
+		for (const String& name : toRemove)
+		{
+			deferredUnregisters.RemoveAll([&](const String& pending) { return pending == name; });
+		}
+	}
+}
+
+bool UI::IsEditorEntity(U32 entityId)
+{
+	if (entityId == U32_MAX || !Registry::IsAlive(entityId)) { return false; }
+	if (Registry::HasComponent<UIEditorElement>(entityId)) { return true; }
+
+	SparseSet<UIHierarchy>& hierarchySet = Registry::GetSet<UIHierarchy>();
+	U32 currentId = entityId;
+	U32 guard = 0;
+	while (hierarchySet.Has(currentId) && guard < 64u)
+	{
+		++guard;
+		Entity parent = hierarchySet.Get(currentId).parent;
+		if (!parent.Valid() || parent.Id() == currentId || !Registry::IsAlive(parent.Id())) { break; }
+		currentId = parent.Id();
+		if (Registry::HasComponent<UIEditorElement>(currentId)) { return true; }
+	}
+
+	return false;
+}
+
+bool UI::GetViewportBoundsForEntity(U32 entityId, Vector2& outOrigin, Vector2& outSize)
+{
+	if (Nihility::IsEditorMode() && !IsEditorEntity(entityId))
+	{
+		if (Nihility::EditorHooks().getViewportRect)
+		{
+			if (Nihility::EditorHooks().getViewportRect(outOrigin, outSize))
+			{
+				return outSize.x > 0.0f && outSize.y > 0.0f;
+			}
+			outOrigin = { 0.0f, 0.0f };
+			outSize = { 0.0f, 0.0f };
+			return false;
+		}
+	}
+
+	outOrigin = { 0.0f, 0.0f };
+	outSize = WindowSize();
+	return outSize.x > 0.0f && outSize.y > 0.0f;
+}
+
+void UI::FlushDeferredUnregisters()
+{
+	for (const String& name : deferredUnregisters)
+	{
+		registeredActions.Remove(name);
+	}
+	deferredUnregisters.Clear();
 }
 
 void UI::TriggerAction(const String& name)
 {
-	auto it = registeredActions.find(name);
-	if (it != registeredActions.end() && it->second)
+	Function<void()>* action = registeredActions.Get(name);
+	if (action && *action)
 	{
-		it->second();
+		++actionDispatchDepth;
+		(*action)();
+		--actionDispatchDepth;
+
+		if (actionDispatchDepth == 0 && !deferredUnregisters.Empty())
+		{
+			FlushDeferredUnregisters();
+		}
 	}
 }
 
-void UI::Render(VkCommandBuffer cmd)
-{
-	U32 frame = Renderer::FrameIndex();
-	const auto& commands = drawCommands[frame];
-	if (commands.empty()) { return; }
-
-	auto ApplyScissor = [&](const Scissor& virtualScissor) {
-		VkRect2D physicalScissor{};
-
-		physicalScissor.offset.x = glm::max(0, (I32)virtualScissor.offset.x);
-		physicalScissor.offset.y = glm::max(0, (I32)virtualScissor.offset.y);
-
-		glm::vec2 vp = WindowSize();
-		I32 right = glm::min((I32)vp.x, (I32)(virtualScissor.offset.x + virtualScissor.extent.x));
-		I32 bottom = glm::min((I32)vp.y, (I32)(virtualScissor.offset.y + virtualScissor.extent.y));
-
-		physicalScissor.extent.width = glm::max(0, right - physicalScissor.offset.x);
-		physicalScissor.extent.height = glm::max(0, bottom - physicalScissor.offset.y);
-
-		vkCmdSetScissor(cmd, 0, 1, &physicalScissor);
-	};
-
-	UIDrawType currentPipeline = UIDrawType::None;
-
-	for (const UIDrawCmd& drawCmd : commands)
-	{
-		if (drawCmd.type != currentPipeline)
-		{
-			if (drawCmd.type == UIDrawType::Panel)
-			{
-				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, uiShader.Pipeline());
-				VkDescriptorSet sets[] = { Renderer::GlobalBindlessSet() };
-				vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, uiShader.PipelineLayout(), 0, 1, sets, 0, nullptr);
-
-				VkDeviceSize offsets[] = { 0 };
-				vkCmdBindVertexBuffers(cmd, 0, 1, &uiVertexBuffers[frame].vkBuffer, offsets);
-				vkCmdBindIndexBuffer(cmd, uiIndexBuffers[frame].vkBuffer, 0, VK_INDEX_TYPE_UINT32);
-			}
-			else if (drawCmd.type == UIDrawType::Text)
-			{
-				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, textShader.Pipeline());
-				VkDescriptorSet sets[] = { Renderer::GlobalBindlessSet() };
-				vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, textShader.PipelineLayout(), 0, 1, sets, 0, nullptr);
-
-				VkDeviceSize offsets[] = { 0 };
-				vkCmdBindVertexBuffers(cmd, 0, 1, &textVertexBuffers[frame].vkBuffer, offsets);
-				vkCmdBindIndexBuffer(cmd, textIndexBuffers[frame].vkBuffer, 0, VK_INDEX_TYPE_UINT32);
-			}
-			currentPipeline = drawCmd.type;
-		}
-
-		ApplyScissor(drawCmd.scissor);
-		vkCmdDrawIndexed(cmd, drawCmd.indexCount, 1, drawCmd.indexOffset, 0, 0);
-	}
-}
-
-glm::vec2 UI::GetAbsoluteUIPosition(U32 entityId)
-{
-	UIRect& currentRect = Registry::GetComponent<UIRect>(entityId);
-
-	bool isRoot = true;
-	Entity parent = {};
-
-	if (Registry::GetSet<UIHierarchy>().Has(entityId))
-	{
-		parent = Registry::GetComponent<UIHierarchy>(entityId).parent;
-		if (parent.Id() != U32_MAX)
-		{
-			isRoot = false;
-		}
-	}
-
-	if (isRoot)
-	{
-		glm::vec2 windowSize = WindowSize();
-		glm::vec2 anchorPixelOffset = windowSize * currentRect.anchor;
-
-		return anchorPixelOffset + currentRect.resolvedPos;
-	}
-
-	glm::vec2 parentAbsPos = GetAbsoluteUIPosition(parent.Id());
-	UIRect& parentRect = Registry::GetComponent<UIRect>(parent.Id());
-
-	glm::vec2 anchorPixelOffset = parentRect.resolvedSize * currentRect.anchor;
-
-	return parentAbsPos + anchorPixelOffset + currentRect.resolvedPos;
-}
-
-Scissor UI::GetAbsoluteScissor(U32 entityId)
-{
-	glm::vec2 vp = WindowSize();
-	F32 physicalAspect = vp.x / vp.y;
-	F32 virtualHeight = 1080.0f;
-	F32 virtualWidth = virtualHeight * physicalAspect;
-
-	F32 minX = 0.0f;
-	F32 minY = 0.0f;
-	F32 maxX = vp.x;
-	F32 maxY = vp.y;
-
-	U32 currentId = entityId;
-	while (currentId != U32_MAX)
-	{
-		if (Registry::HasComponent<UIClipMask>(currentId))
-		{
-			UIRect& rect = Registry::GetComponent<UIRect>(currentId);
-			glm::vec2 pos = UI::GetAbsoluteUIPosition(currentId);
-			glm::vec2 size = rect.resolvedSize;
-
-			minX = glm::max(minX, pos.x);
-			minY = glm::max(minY, pos.y);
-			maxX = glm::min(maxX, pos.x + size.x);
-			maxY = glm::min(maxY, pos.y + size.y);
-		}
-
-		if (Registry::GetSet<UIHierarchy>().Has(currentId))
-		{
-			currentId = Registry::GetComponent<UIHierarchy>(currentId).parent.Id();
-		}
-		else { break; }
-	}
-
-	if (minX >= maxX || minY >= maxY)
-	{
-		return Scissor{ { 0, 0 }, { 0, 0 } };
-	}
-
-	return Scissor{
-		{ (U32)(maxX - minX), (U32)(maxY - minY) },
-		{ (I32)minX, (I32)minY }
-	};
-}
 
 void UI::AttachToParent(Entity child, Entity parent)
 {
-	if (parent.Id() == U32_MAX) { return; }
+	if (parent.Id() == U32_MAX || !Registry::IsAlive(parent.Id())) { return; }
 
 	UIHierarchy& childHierarchy = child.AddComponent<UIHierarchy>();
 	childHierarchy.parent = parent;
@@ -1293,197 +414,227 @@ void UI::AttachToParent(Entity child, Entity parent)
 	}
 
 	UIHierarchy& parentHierarchy = parent.GetComponent<UIHierarchy>();
-	parentHierarchy.children.push_back(child);
+	parentHierarchy.children.Push(child);
 
-	U32 parentZ = parent.GetComponent<UIRect>().zIndex;
-	child.GetComponent<UIRect>().zIndex = parentZ + 1;
-}
-
-Entity UI::CreateContainer(const UIRectDef& def, Entity parent)
-{
-	Entity entity = Registry::CreateEntity();
-
-	UIRect& rect = entity.AddComponent<UIRect>();
-	rect.pos = def.pos;
-	rect.size = def.size;
-	rect.marginTop = def.marginTop;
-	rect.marginBottom = def.marginBottom;
-	rect.marginLeft = def.marginLeft;
-	rect.marginRight = def.marginRight;
-	rect.anchor = def.anchor;
-
-	AttachToParent(entity, parent);
-	return entity;
-}
-
-Entity UI::CreatePanel(const UIRectDef& def, const Color& color, Entity parent)
-{
-	Entity entity = CreateContainer(def, parent);
-
-	UIPanel& panel = entity.AddComponent<UIPanel>();
-	panel.color = color;
-
-	return entity;
-}
-
-Entity UI::CreateText(const UIRectDef& def, const String& text, UIValue fontSize, bool wrapText, bool autoFit, const Color& color, Entity parent)
-{
-	Entity entity = CreateContainer(def, parent);
-
-	UIText& textComp = entity.AddComponent<UIText>();
-	textComp.text = text;
-	textComp.font = font;
-	textComp.fontSize = fontSize;
-	textComp.wrapText = wrapText;
-	textComp.autoFit = autoFit;
-	textComp.color = color;
-	textComp.boldness = 0.5f;
-
-	if (def.anchor.x < 0.01f) { textComp.alignment = TextAlignment::Left; }
-	else if (def.anchor.x > 0.99f) { textComp.alignment = TextAlignment::Right; }
-	else { textComp.alignment = TextAlignment::Center; }
-
-	return entity;
-}
-
-Entity UI::CreateTextInput(const UIRectDef& def, Entity parent, bool noSerialization)
-{
-	Entity root = CreatePanel(def, { 0.1f, 0.1f, 0.1f, 1.0f }, parent);
-	root.AddComponent<UIClipMask>();
-	UITextInput& inputComp = root.AddComponent<UITextInput>();
-	inputComp.font = font;
-
-	Entity textEntity = CreateText({ { 6_px, 10_ph }, def.size }, inputComp.hintText, 24_px, false, false, { 0.3f, 0.3f, 0.3f, 1.0f }, root);
-	textEntity.AddComponent<UIIgnoreHitTest>();
-	inputComp.textEntity = textEntity.Id();
-
-	Entity caret = CreatePanel({ { 6_px, 4_px }, { 2_px, 80_ph }, { 0.0f, 0.0f } }, { 1.0f, 1.0f, 1.0f, 0.0f }, root);
-	inputComp.caretEntity = caret.Id();
-
-	if (noSerialization)
+	if (Registry::HasComponent<NoSerialization>(parent.Id()) && !Registry::HasComponent<NoSerialization>(child.Id()))
 	{
-		root.AddComponent<NoSerialization>();
-		textEntity.AddComponent<NoSerialization>();
-		caret.AddComponent<NoSerialization>();
+		child.AddComponent<NoSerialization>();
 	}
 
-	return root;
-}
-
-Button UI::CreateButton(const UIRectDef& def, const String& text, const Color& color, Entity parent, bool noSerialization)
-{
-	static U32 i = 0;
-
-	Entity buttonEntity = CreatePanel(def, color, parent);
-
-	UIInteractable& interactable = buttonEntity.AddComponent<UIInteractable>();
-
-	Entity textEntity = CreateText({ { 0_px, 10_ph }, def.size, { 0.5f, 0.0f } }, text, 24_px, false, true, color.GetContrastTextColor(), buttonEntity);
-	textEntity.AddComponent<UIIgnoreHitTest>();
-
-	interactable.onHoverEnterName = "on_hover_enter" + std::to_string(i);
-	interactable.onHoverExitName = "on_hover_exit" + std::to_string(i);
-	++i;
-
-	UI::RegisterAction(interactable.onHoverEnterName, [buttonEntity, color, textEntity]() {
-		Color newColor = color.MultiplySaturation(0.7f).MultiplyValue(0.8f);
-		Registry::GetComponent<UIPanel>(buttonEntity.Id()).color = newColor;
-		Registry::GetComponent<UIText>(textEntity.Id()).color = newColor.GetContrastTextColor();
-	});
-	
-	UI::RegisterAction(interactable.onHoverExitName, [buttonEntity, color, textEntity]() {
-		Registry::GetComponent<UIPanel>(buttonEntity.Id()).color = color;
-		Registry::GetComponent<UIText>(textEntity.Id()).color = color.GetContrastTextColor();
-	});
-
-	if (noSerialization)
+	if (Registry::HasComponent<UIEditorElement>(parent.Id()) && !Registry::HasComponent<UIEditorElement>(child.Id()))
 	{
-		buttonEntity.AddComponent<NoSerialization>();
-		textEntity.AddComponent<NoSerialization>();
+		child.AddComponent<UIEditorElement>();
 	}
 
-	return { buttonEntity, interactable };
+	if (Registry::HasComponent<UIRect>(parent.Id()) && Registry::HasComponent<UIRect>(child.Id()))
+	{
+		U32 parentZ = parent.GetComponent<UIRect>().zIndex;
+		child.GetComponent<UIRect>().zIndex = parentZ + 1;
+	}
 }
 
-Entity UI::CreateWindow(const UIRectDef& def, const String& title, bool resizable, bool noSerialization)
+
+bool UI::HasTextFocus()
 {
-	Entity windowRoot = CreatePanel(def, { 0.1f, 0.1f, 0.1f, 1.0f });
-	UIWindow& winComp = windowRoot.AddComponent<UIWindow>();
-	windowRoot.AddComponent<UIClipMask>();
-	if (resizable) { windowRoot.AddComponent<UIResizable>(); }
-	winComp.titleBarHeight = 24.0f;
-
-	Entity textEntity = CreateText({ { WindowBorderWidth, 0_px }, { 100_pw, winComp.titleBarHeight } }, title, 16_px, false, false, { 0.8f, 0.8f, 0.8f, 1.0f }, windowRoot);
-	textEntity.AddComponent<UIIgnoreHitTest>();
-
-	Entity body = CreatePanel({ { 0_px, 0_px }, { 100_pw, 100_ph }, { 0.0f, 0.0f }, winComp.titleBarHeight, WindowBorderWidth, WindowBorderWidth, WindowBorderWidth }, { 0.2f, 0.2f, 0.2f, 1.0f }, windowRoot);
-	body.AddComponent<UIClipMask>();
-
-	winComp.bodyEntity = body.Id();
-	BringWindowToFront(windowRoot.Id());
-
-	if (noSerialization)
-	{
-		windowRoot.AddComponent<NoSerialization>();
-		textEntity.AddComponent<NoSerialization>();
-		body.AddComponent<NoSerialization>();
-	}
-
-	return body;
+	return focusedEntity != U32_MAX && Registry::IsAlive(focusedEntity) && Registry::HasComponent<UITextInput>(focusedEntity);
 }
 
-ScrollAreaEntities UI::CreateScrollArea(const UIRectDef& def, Entity parent, bool noSerialization)
+void UI::ClearFocus()
 {
-	Entity viewport = CreateContainer(def, parent);
-	viewport.AddComponent<UIClipMask>();
-	UIScrollArea& scroll = viewport.AddComponent<UIScrollArea>();
-	scroll.scrollOffset.y = scroll.padding;
+	focusedEntity = U32_MAX;
+	navigationActive = false;
+}
 
-	Entity content = CreateContainer({ {}, { 100_pw, 0_px } }, viewport);
-	scroll.contentEntity = content.Id();
+U32 UI::FocusedEntity() { return focusedEntity; }
+bool UI::IsNavigationActive() { return navigationActive; }
 
-	if (noSerialization)
+void UI::SetFocusedEntity(U32 entityId, bool showFocusRing)
+{
+	if (entityId != U32_MAX && Registry::IsAlive(entityId))
 	{
-		viewport.AddComponent<NoSerialization>();
-		content.AddComponent<NoSerialization>();
+		focusedEntity = entityId;
+		navigationActive = showFocusRing;
+		ScrollEntityIntoView(entityId);
+	}
+	else
+	{
+		ClearFocus();
+	}
+}
+
+U32 UI::HoveredEntity() { return hoveredEntity; }
+U32 UI::ActiveEntity() { return activeEntity; }
+
+void UI::UnregisterUnusedActions(Hashset<String>& candidateNames)
+{
+	if (candidateNames.Empty()) { return; }
+
+	ComponentView<UIInteractable> interactView = Registry::View<UIInteractable>();
+	for (U32 i = 0; i < interactView.Size(); ++i)
+	{
+		U32 id = interactView.GetEntity(i);
+		UIInteractable& interactable = Registry::GetComponent<UIInteractable>(id);
+
+		if (!interactable.onClickName.Empty()) { candidateNames.Remove(interactable.onClickName); }
+		if (!interactable.onHoverEnterName.Empty()) { candidateNames.Remove(interactable.onHoverEnterName); }
+		if (!interactable.onHoverExitName.Empty()) { candidateNames.Remove(interactable.onHoverExitName); }
+
+		if (candidateNames.Empty()) { return; }
 	}
 
-	return { viewport, content };
+	ComponentView<UITextInput> inputView = Registry::View<UITextInput>();
+	for (U32 i = 0; i < inputView.Size(); ++i)
+	{
+		UITextInput& inp = Registry::GetComponent<UITextInput>(inputView.GetEntity(i));
+		if (!inp.onChangeName.Empty()) { candidateNames.Remove(inp.onChangeName); }
+		if (!inp.onSubmitName.Empty()) { candidateNames.Remove(inp.onSubmitName); }
+		if (candidateNames.Empty()) { return; }
+	}
+
+	ComponentView<UICheckbox> cbView = Registry::View<UICheckbox>();
+	for (U32 i = 0; i < cbView.Size(); ++i)
+	{
+		UICheckbox& cb = Registry::GetComponent<UICheckbox>(cbView.GetEntity(i));
+		if (!cb.onToggleName.Empty()) { candidateNames.Remove(cb.onToggleName); }
+		if (candidateNames.Empty()) { return; }
+	}
+
+	ComponentView<UISlider> sliderView = Registry::View<UISlider>();
+	for (U32 i = 0; i < sliderView.Size(); ++i)
+	{
+		UISlider& sl = Registry::GetComponent<UISlider>(sliderView.GetEntity(i));
+		if (!sl.onValueChangedName.Empty()) { candidateNames.Remove(sl.onValueChangedName); }
+		if (candidateNames.Empty()) { return; }
+	}
+
+	ComponentView<UICollapsibleSection> secView = Registry::View<UICollapsibleSection>();
+	for (U32 i = 0; i < secView.Size(); ++i)
+	{
+		UICollapsibleSection& sec = Registry::GetComponent<UICollapsibleSection>(secView.GetEntity(i));
+		if (!sec.onToggleName.Empty()) { candidateNames.Remove(sec.onToggleName); }
+		if (candidateNames.Empty()) { return; }
+	}
+
+	ComponentView<UITabBar> tabView = Registry::View<UITabBar>();
+	for (U32 i = 0; i < tabView.Size(); ++i)
+	{
+		UITabBar& tb = Registry::GetComponent<UITabBar>(tabView.GetEntity(i));
+		if (!tb.onTabChangedName.Empty()) { candidateNames.Remove(tb.onTabChangedName); }
+		if (candidateNames.Empty()) { return; }
+	}
+
+	for (const String& unusedName : candidateNames)
+	{
+		UnregisterAction(unusedName);
+	}
+}
+
+void UI::RebuildZOrder()
+{
+	SparseSet<UIHierarchy>& hierarchySet = Registry::GetSet<UIHierarchy>();
+
+	ComponentView<UIRect> view = Registry::View<UIRect>();
+	for (U32 i = 0; i < view.Size(); ++i)
+	{
+		U32 id = view.GetEntity(i);
+		bool isRoot = !hierarchySet.Has(id) || !hierarchySet.Get(id).parent.Valid();
+		if (isRoot)
+		{
+			if (Registry::HasComponent<UIWindow>(id))
+			{
+				BringWindowToFront(id);
+			}
+			else
+			{
+				AssignZOrderRecursive(hierarchySet, id, 0);
+			}
+		}
+	}
 }
 
 void UI::DestroyChildren(Entity parent)
 {
-	Queue<Entity> children;
+	if (!parent.Valid() || !Registry::IsAlive(parent.Id())) { return; }
 
-	children.push(parent);
+	Queue<Entity> traversal;
+	Vector<Entity> toDestroy;
+	Hashset<String> candidateActions;
 
-	while (!children.empty())
+	traversal.Push(parent);
+
+	SparseSet<UIHierarchy>& hierarchySet = Registry::GetSet<UIHierarchy>();
+	SparseSet<UIInteractable>& interactableSet = Registry::GetSet<UIInteractable>();
+
+	while (!traversal.Empty())
 	{
-		Entity child = children.front();
-		children.pop();
+		Entity current = traversal.Front();
+		traversal.Pop();
 
-		SparseSet<UIHierarchy>& set = Registry::GetSet<UIHierarchy>();
+		U32 id = current.Id();
 
-		if (Registry::GetSet<UIHierarchy>().Has(child.Id()))
+		if (hierarchySet.Has(id))
 		{
-			UIHierarchy& hierarchy = Registry::GetComponent<UIHierarchy>(child.Id());
-
-			if (hierarchy.children.size())
+			UIHierarchy& hierarchy = hierarchySet.Get(id);
+			for (Entity child : hierarchy.children)
 			{
-				for (Entity child : hierarchy.children)
+				if (child.Valid())
 				{
-					children.push(child);
+					traversal.Push(child);
 				}
-
-				hierarchy.children.clear();
 			}
+			hierarchy.children.Clear();
 		}
 
-		if (child.Id() != parent.Id())
+		if (id != parent.Id())
 		{
-			Registry::DestroyEntity(child);
+			if (interactableSet.Has(id))
+			{
+				const UIInteractable& interactable = interactableSet.Get(id);
+				if (!interactable.onClickName.Empty()) { candidateActions.Insert(interactable.onClickName); }
+				if (!interactable.onHoverEnterName.Empty()) { candidateActions.Insert(interactable.onHoverEnterName); }
+				if (!interactable.onHoverExitName.Empty()) { candidateActions.Insert(interactable.onHoverExitName); }
+			}
+			if (Registry::HasComponent<UITextInput>(id))
+			{
+				const UITextInput& inp = Registry::GetComponent<UITextInput>(id);
+				if (!inp.onChangeName.Empty()) { candidateActions.Insert(inp.onChangeName); }
+				if (!inp.onSubmitName.Empty()) { candidateActions.Insert(inp.onSubmitName); }
+			}
+			if (Registry::HasComponent<UICheckbox>(id))
+			{
+				const UICheckbox& cb = Registry::GetComponent<UICheckbox>(id);
+				if (!cb.onToggleName.Empty()) { candidateActions.Insert(cb.onToggleName); }
+			}
+			if (Registry::HasComponent<UISlider>(id))
+			{
+				const UISlider& sl = Registry::GetComponent<UISlider>(id);
+				if (!sl.onValueChangedName.Empty()) { candidateActions.Insert(sl.onValueChangedName); }
+			}
+			if (Registry::HasComponent<UICollapsibleSection>(id))
+			{
+				const UICollapsibleSection& sec = Registry::GetComponent<UICollapsibleSection>(id);
+				if (!sec.onToggleName.Empty()) { candidateActions.Insert(sec.onToggleName); }
+			}
+			if (Registry::HasComponent<UITabBar>(id))
+			{
+				const UITabBar& tb = Registry::GetComponent<UITabBar>(id);
+				if (!tb.onTabChangedName.Empty()) { candidateActions.Insert(tb.onTabChangedName); }
+			}
+
+			if (hoveredEntity == id) { hoveredEntity = U32_MAX; }
+			if (activeEntity == id) { activeEntity = U32_MAX; }
+			if (focusedEntity == id) { focusedEntity = U32_MAX; }
+
+			toDestroy.Push(current);
 		}
 	}
+
+	for (Entity& entity : toDestroy)
+	{
+		Registry::DestroyEntity(entity);
+	}
+
+	UnregisterUnusedActions(candidateActions);
 }
 
 std::shared_ptr<Font> UI::GetFont()
@@ -1491,91 +642,14 @@ std::shared_ptr<Font> UI::GetFont()
 	return font;
 }
 
-glm::vec2 UI::GetParentSize(U32 id)
+
+Vector2 UI::WindowSize()
 {
-	if (Registry::GetSet<UIHierarchy>().Has(id))
+	if (Nihility::IsEditorMode())
 	{
-		Entity parent = Registry::GetComponent<UIHierarchy>(id).parent;
-		if (parent.Id() != U32_MAX && Registry::HasComponent<UIRect>(parent.Id()))
-		{
-			return Registry::GetComponent<UIRect>(parent.Id()).resolvedSize;
-		}
+		return { (F32)Settings::WindowWidth(), (F32)Settings::WindowHeight() };
 	}
 
-	return WindowSize();
-};
-
-F32 UI::ResolveUIValue(const UIValue& val, F32 parentAxis, glm::vec2 parentSize, glm::vec2 viewportSize, F32 dpi, F32 parentFontSize)
-{
-	static constexpr F32 InchToCm = 0.3937007874f;
-	static constexpr F32 InchToMm = 0.03937007874f;
-
-	switch (val.unit)
-	{
-	case UIUnit::Pixel: { return val.value; }
-	case UIUnit::Percent: { return val.value * 0.01f * parentAxis; }
-	case UIUnit::ParentWidth: { return val.value * 0.01f * parentSize.x; }
-	case UIUnit::ParentHeight: { return val.value * 0.01f * parentSize.y; }
-	case UIUnit::ParentMin: { return val.value * 0.01f * (parentSize.x < parentSize.y ? parentSize.x : parentSize.y); }
-	case UIUnit::ParentMax: { return val.value * 0.01f * (parentSize.x > parentSize.y ? parentSize.x : parentSize.y); }
-	case UIUnit::ViewportWidth: { return val.value * 0.01f * viewportSize.x; }
-	case UIUnit::ViewportHeight: { return val.value * 0.01f * viewportSize.y; }
-	case UIUnit::ViewportMin: { return val.value * 0.01f * (viewportSize.x < viewportSize.y ? viewportSize.x : viewportSize.y); }
-	case UIUnit::ViewportMax: { return val.value * 0.01f * (viewportSize.x > viewportSize.y ? viewportSize.x : viewportSize.y); }
-	case UIUnit::Inch: { return val.value * dpi; }
-	case UIUnit::Centimeters: { return val.value * dpi * InchToCm; }
-	case UIUnit::Millimeters: { return val.value * dpi * InchToMm; }
-	case UIUnit::Em: { return val.value * parentFontSize; }
-	case UIUnit::Rem: { return val.value * RootFontSize; }
-	}
-
-	return val.value;
-}
-
-void UI::SetUIValueFromPixels(UIValue& val, F32 targetPixels, F32 parentAxis, glm::vec2 parentSize, glm::vec2 viewportSize, F32 dpi, F32 parentFontSize)
-{
-	static constexpr F32 CmToInch = 2.54f;
-	static constexpr F32 MmToInch = 25.4f;
-
-	switch (val.unit)
-	{
-	case UIUnit::Pixel: { val.value = targetPixels; } break;
-	case UIUnit::Percent: { val.value = parentAxis > 0.0f ? targetPixels / parentAxis * 100.0f : 0.0f; } break;
-	case UIUnit::ParentWidth: { val.value = parentSize.x > 0.0f ? targetPixels / parentSize.x * 100.0f : 0.0f; } break;
-	case UIUnit::ParentHeight: { val.value = parentSize.y > 0.0f ? targetPixels / parentSize.y * 100.0f : 0.0f; } break;
-	case UIUnit::ParentMin: {
-		F32 axis = (parentSize.x < parentSize.y ? parentSize.x : parentSize.y);
-		val.value = axis > 0.0f ? targetPixels / axis * 100.0f : 0.0f;
-	} break;
-	case UIUnit::ParentMax: {
-		F32 axis = (parentSize.x > parentSize.y ? parentSize.x : parentSize.y);
-		val.value = axis > 0.0f ? targetPixels / axis * 100.0f : 0.0f;
-	} break;
-	case UIUnit::ViewportWidth: { val.value = viewportSize.x > 0.0f ? targetPixels / viewportSize.x * 100.0f : 0.0f; } break;
-	case UIUnit::ViewportHeight: { val.value = viewportSize.y > 0.0f ? targetPixels / viewportSize.y * 100.0f : 0.0f; } break;
-	case UIUnit::ViewportMin: {
-		F32 axis = (viewportSize.x < viewportSize.y ? viewportSize.x : viewportSize.y);
-		val.value = axis > 0.0f ? targetPixels / axis * 100.0f : 0.0f;
-	} break;
-	case UIUnit::ViewportMax: {
-		F32 axis = (viewportSize.x > viewportSize.y ? viewportSize.x : viewportSize.y);
-		val.value = axis > 0.0f ? targetPixels / axis * 100.0f : 0.0f;
-	} break;
-	case UIUnit::Inch: { val.value = dpi > 0.0f ? targetPixels / dpi : 0.0f; } break;
-	case UIUnit::Centimeters: { val.value = dpi > 0.0f ? targetPixels / dpi * CmToInch : 0.0f; } break;
-	case UIUnit::Millimeters: { val.value = dpi > 0.0f ? targetPixels / dpi * MmToInch : 0.0f; } break;
-	case UIUnit::Em: { val.value = parentFontSize > 0.0f ? targetPixels / parentFontSize : 0.0f; } break;
-	case UIUnit::Rem: { val.value = RootFontSize > 0.0f ? targetPixels / RootFontSize : 0.0f; } break;
-	}
-}
-
-glm::vec2 UI::WindowSize()
-{
-#ifdef NH_DEBUG
-	return { (F32)Settings::WindowWidth(), (F32)Settings::WindowHeight() };
-#else
-	glm::vec4 area = Renderer::RenderArea();
-
+	Vector4 area = Renderer::RenderArea();
 	return { area.z, area.w };
-#endif
 }

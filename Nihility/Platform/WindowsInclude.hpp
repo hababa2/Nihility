@@ -10,5 +10,7 @@
 #define NOMINMAX
 #include "Windows.h"
 
+#undef DeleteFile
+
 #endif
 #endif

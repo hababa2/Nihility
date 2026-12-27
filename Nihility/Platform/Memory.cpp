@@ -4,7 +4,7 @@ void MemoryRegion::Create(U8* pointer, U32 size, U32 capacity)
 {
 	region = pointer;
 	regionSize = size;
-	endRegion = region + (size * capacity);
+	endRegion = region + ((U64)size * capacity);
 
 	U32 queueCapacity = BitFloor(capacity);
 
@@ -94,6 +94,12 @@ bool Memory::Initialize()
 
 	if (initStatus.compare_exchange_strong(expected, 1))
 	{
+		if (memory)
+		{
+			initStatus.store(2, std::memory_order_release);
+			return true;
+		}
+
 		U32 maxKilobytes = DynamicMemorySize / 1024;
 
 		U32 region4mbCount = U32(maxKilobytes / 81920);
@@ -132,13 +138,7 @@ bool Memory::Initialize()
 
 void Memory::Shutdown()
 {
-	initStatus.store(0);
 
-	//TODO: investigate unfreed data structures
-	//region1kb.Destroy();
-	//region16kb.Destroy();
-	//region256kb.Destroy();
-	//region4mb.Destroy();
 }
 
 U64 Memory::AllocateInternal(void** pointer, U64 size, U64 typeSize)
@@ -186,6 +186,8 @@ U64 Memory::ReallocateInternal(void** pointer, U64 size, U64 typeSize)
 
 void Memory::FreeInternal(void** pointer)
 {
+	if (!pointer || !*pointer) { return; }
+
 	if (IsAllocated(*pointer))
 	{
 		if (region1kb.WithinRegion(*pointer)) { region1kb.Free(pointer); }
@@ -198,7 +200,28 @@ void Memory::FreeInternal(void** pointer)
 
 bool Memory::IsAllocated(void* pointer)
 {
-	return pointer != nullptr && pointer >= memory && pointer < memory + DynamicMemorySize;
+	return pointer != nullptr && memory != nullptr && pointer >= memory && pointer < memory + DynamicMemorySize;
+}
+
+void* Memory::AllocateRaw(U64 size)
+{
+	if (size == 0) { return nullptr; }
+
+	if (initStatus.load(std::memory_order_acquire) != 2)
+	{
+		Initialize();
+	}
+
+	void* ptr = nullptr;
+	AllocateInternal(&ptr, size, 1);
+	return ptr;
+}
+
+void Memory::FreeRaw(void* pointer) noexcept
+{
+	if (!pointer) { return; }
+
+	FreeInternal(&pointer);
 }
 
 void* Memory::AllocateAligned(U64 size, U64 alignment)
@@ -206,20 +229,9 @@ void* Memory::AllocateAligned(U64 size, U64 alignment)
 	return _aligned_malloc(size, alignment);
 }
 
-void Memory::FreeAligned(void* pointer)
+void Memory::FreeAligned(void* pointer) noexcept
 {
+	if (!pointer) { return; }
+
 	_aligned_free(pointer);
 }
-
-NH_NODISCARD __declspec(allocator) void* operator new(U64 size) { if (size == 0) { return nullptr; } U8* ptr = nullptr; Memory::Allocate(&ptr, size); return ptr; }
-NH_NODISCARD __declspec(allocator) void* operator new[](U64 size) { if (size == 0) { return nullptr; } U8* ptr = nullptr; Memory::Allocate(&ptr, size); return ptr; }
-NH_NODISCARD __declspec(allocator) void* operator new(U64 size, Align alignment) { if (size == 0) { return nullptr; } return Memory::AllocateAligned(size, *alignment); }
-NH_NODISCARD __declspec(allocator) void* operator new[](U64 size, Align alignment) { if (size == 0) { return nullptr; } return Memory::AllocateAligned(size, *alignment); }
-void operator delete(void* ptr) noexcept { Memory::Free(&ptr); }
-void operator delete[](void* ptr) noexcept { Memory::Free(&ptr); }
-void operator delete(void* ptr, Align alignment) noexcept { Memory::FreeAligned(ptr); }
-void operator delete[](void* ptr, Align alignment) noexcept { Memory::FreeAligned(ptr); }
-void operator delete(void* ptr, U64 size) noexcept { Memory::Free(&ptr); }
-void operator delete[](void* ptr, U64 size) noexcept { Memory::Free(&ptr); }
-void operator delete(void* ptr, U64 size, Align alignment) noexcept { Memory::FreeAligned(ptr); }
-void operator delete[](void* ptr, U64 size, Align alignment) noexcept { Memory::FreeAligned(ptr); }

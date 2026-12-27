@@ -1,13 +1,36 @@
 #pragma once
 
 #include "Defines.hpp"
+#include "Core/Containers.hpp"
+
+enum class SettingValueType : U8
+{
+	Bool = 0,
+	Int = 1,
+	Float = 2,
+	String = 3
+};
+
+struct CustomSettingValue
+{
+	SettingValueType type = SettingValueType::Int;
+	union
+	{
+		bool boolVal;
+		I64 intVal;
+		F64 floatVal;
+	};
+	String stringVal;
+
+	CustomSettingValue() noexcept : type(SettingValueType::Int), intVal(0) {}
+};
 
 struct SettingsData
 {
 	//Engine
 
-	F64 targetFrametime = 0.0;
-	F64 targetSuspendedFrametime = 0.0;
+	F64 targetFrametime = 1.0 / 120.0;
+	F64 targetSuspendedFrametime = 1.0 / 30.0;
 
 	//Window
 
@@ -37,11 +60,16 @@ struct SettingsData
 	bool doppler = false;
 };
 
-//TODO: custom settings
 class NH_API Settings
 {
 public:
+	static constexpr U32 MinFramerateCap = 60;
+	static constexpr U32 MaxFramerateCap = 240;
+	static constexpr U32 DefaultFramerateCap = 120;
+
 	static F64 TargetFrametime();
+	static U32 TargetFramerate();
+	static void SetTargetFramerate(U32 fps);
 	static F64 TargetSuspendedFrametime();
 	static U32 WindowWidth();
 	static U32 WindowHeight();
@@ -62,11 +90,27 @@ public:
 	static bool UnfocusedAudio();
 	static bool Doppler();
 
+	static void SetBool(StringView key, bool value);
+	static void SetInt(StringView key, I64 value);
+	static void SetFloat(StringView key, F64 value);
+	static void SetString(StringView key, StringView value);
+
+	static bool GetBool(StringView key, bool defaultValue = false);
+	static I64 GetInt(StringView key, I64 defaultValue = 0);
+	static F64 GetFloat(StringView key, F64 defaultValue = 0.0);
+	static String GetString(StringView key, StringView defaultValue = {});
+
+	static bool HasCustom(StringView key);
+	static bool RemoveCustom(StringView key);
+	static void ClearCustom();
+	static void Save();
+
 private:
 	static bool Initialize();
 	static void Shutdown();
 
 	static SettingsData data;
+	static Hashmap<String, CustomSettingValue> customSettings;
 
 	friend class Nihility;
 	friend class Platform;

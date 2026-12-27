@@ -12,13 +12,14 @@ struct NH_API DataReader
 	DataReader(FileData& data);
 
 	template<class Type> U64 Read(Type& value);
+	template<typename Ch> U64 Read(StringBase<Ch>& value);
 	U64 Read(void* buffer, U64 size);
 
 	template<typename Ch = C>
-	Containers::StringBase<Ch> ReadString();
+	StringBase<Ch> ReadString();
 
 	template<typename Ch = C>
-	Containers::StringBase<Ch> ReadLine();
+	StringBase<Ch> ReadLine();
 
 	void Reset();
 	void Seek(I64 offset);
@@ -39,28 +40,35 @@ private:
 template<class Type>
 inline U64 DataReader::Read(Type& value)
 {
-	//TODO: detect if it's a string
 	return Read(&value, sizeof(Type));
 }
 
 template<typename Ch>
-inline Containers::StringBase<Ch> DataReader::ReadString()
+inline U64 DataReader::Read(StringBase<Ch>& value)
 {
-	Containers::StringBase<Ch> str((Ch*)pointer);
-	pointer += (str.size() + 1) * sizeof(Ch);
-
-	return Move(str);
+	U64 startPos = Position();
+	value = ReadString<Ch>();
+	return Position() - startPos;
 }
 
 template<typename Ch>
-inline Containers::StringBase<Ch> DataReader::ReadLine()
+inline StringBase<Ch> DataReader::ReadString()
+{
+	StringBase<Ch> str((Ch*)pointer);
+	pointer += (str.Size() + 1) * sizeof(Ch);
+
+	return str;
+}
+
+template<typename Ch>
+inline StringBase<Ch> DataReader::ReadLine()
 {
 	Ch* it = (Ch*)pointer;
 
-	while ((it - data) * sizeof(Ch) < size && *it != '\n' && *it != '\r') { ++it; }
+	while (static_cast<U64>((U8*)it - data) < size && *it != '\n' && *it != '\r') { ++it; }
 
-	String str((Ch*)pointer, it - (Ch*)pointer);
+	StringBase<Ch> str((Ch*)pointer, static_cast<U64>(it - (Ch*)pointer));
 	pointer = (U8*)(it + 1);
 
-	return Move(str);
+	return str;
 }

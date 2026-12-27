@@ -6,8 +6,22 @@
 
 #include <thread>
 #include <atomic>
+#include <shared_mutex>
 
 #undef DeleteFile
+
+struct Project;
+
+enum class MountPoint : U32
+{
+	Engine = 0,
+	ProjectRoot,
+	Assets,
+	Config,
+	Cache,
+	User,
+	Count
+};
 
 struct FileData
 {
@@ -24,30 +38,63 @@ constexpr U32 MainThread = U32_MAX;
 
 class NH_API FileIO
 {
+	struct PrefixEntry
+	{
+		StringView prefix;
+		MountPoint mount;
+	};
+
 public:
-	static bool ReadFileAsync(const Path& path, FileIOCallback callback, void* userData = nullptr);
-	static bool ReadPartialFileAsync(const Path& path, U64 offset, U64 readSize, FileIOCallback callback, void* userData);
-	static bool WriteFileAsync(const Path& path, const void* buffer, U64 size, U64 offset = 0, FileIOCallback callback = nullptr, void* userData = nullptr);
-	static FileData ReadFileSync(const Path& path);
-	static FileData ReadPartialFileSync(const Path& path, U64 offset, U64 readSize);
-	static bool WriteFileSync(const Path& path, const void* buffer, U64 size, U64 offset = 0);
-	static void DeleteFile(const Path& path);
+	static bool ReadFileAsync(StringView virtualPath, FileIOCallback callback, void* userData = nullptr);
+	static bool ReadPartialFileAsync(StringView virtualPath, U64 offset, U64 readSize, FileIOCallback callback, void* userData);
+	static bool WriteFileAsync(StringView virtualPath, const void* buffer, U64 size, U64 offset = 0, FileIOCallback callback = nullptr, void* userData = nullptr);
+	static FileData ReadFileSync(StringView virtualPath);
+	static FileData ReadPartialFileSync(StringView virtualPath, U64 offset, U64 readSize);
+	static bool WriteFileSync(StringView virtualPath, const void* buffer, U64 size, U64 offset = 0);
 
 	static Vector<String> GetSavedLevels();
 
+	static Path ResolvePath(const StringView& virtualPath);
+	static String ToAssetKey(StringView path);
+	static Path GetExecutableDirectory();
+
+	static bool DeleteFile(StringView virtualPath);
 	static void FreeData(const FileData& data);
+	static void WaitForAllIO();
 
 private:
-	static bool Initialize();
+	static bool Initialize(StringView appName, const Path& engineRootOverride = {});
 	static void Shutdown();
 
+	static void MountProject(const Project& project);
+	static void UnmountProject();
+
+	static Path StripTrailingSeparators(Path p);
+	static bool IsSubpathSafe(const Path& root, const Path& resolved);
+	static Path GetUserConfigRoot(const String& appName);
+	static Path DetectEngineRoot();
+
 	static void WorkerLoop();
+
+	static constexpr inline const PrefixEntry kPrefixes[] = {
+		{ "engine://",  MountPoint::Engine },
+		{ "project://", MountPoint::ProjectRoot },
+		{ "assets://",  MountPoint::Assets },
+		{ "config://",  MountPoint::Config },
+		{ "cache://",   MountPoint::Cache },
+		{ "user://",    MountPoint::User },
+	};
 
 	static void* hCompletionPort;
 	static std::thread workerThread;
 	static std::atomic<bool> running;
+	static std::atomic<U32> inFlightCount;
+
+	static Array<Path, (size_t)MountPoint::Count> mounts;
+	static std::shared_mutex mountMutex;
 
 	friend class Nihility;
+	friend class ProjectManager;
 	friend struct IORequest;
 
 	STATIC_CLASS(FileIO);

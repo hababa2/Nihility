@@ -25,9 +25,9 @@ enum class NH_API AudioEffectType
 
 struct NH_API ReverbParameters
 {
-	F32 wetDryMix; // [0, 1] ratio of wet (processed) signal to dry (original) signal
-	F32 damping; // [0, 1] damping
-	F32 roomSize; // [0.0001, 1] room size
+	F32 wetDryMix;	// [0, 1] ratio of wet (processed) signal to dry (original) signal
+	F32 damping;	// [0, 1] damping
+	F32 roomSize;	// [0.0001, 1] room size
 };
 
 struct NH_API EchoParameters
@@ -125,9 +125,15 @@ struct NH_API AudioClipConfig
 {
 	ChannelHandle channel = MasterChannel;
 	F32 volume = 1.0f;
+	F32 volumeVariance = 0.0f; // Random +/- volume jitter
 	F32 pitch = 1.0f;
+	F32 pitchVariance = 0.0f;  // Random +/- pitch jitter
+	F32 fadeInSeconds = 0.002f; // 2ms anti-click ramp for crisp SFX
 	bool loop = false;
 	bool is3D = false;
+	F32 minDistance = 32.0f;
+	F32 maxDistance = 600.0f;
+	F32 rolloff = 1.0f;
 };
 
 class NH_API Audio
@@ -137,10 +143,15 @@ private:
 	{
 		PlayClip,
 		StopClip,
+		PauseClip,
+		ResumeClip,
 		SetClipVolume,
 		SetClipPitch,
 		SetChannelVolume,
-		SetChannelPitch,
+		SetChannelMute,
+		SetChannelPause,
+		StopChannel,
+		StopAll,
 		AddChannelEffect,
 		RemoveChannelEffect,
 		UpdateChannelEffect,
@@ -152,22 +163,27 @@ private:
 	{
 		AudioCommandType type;
 
-		AudioClip* clip;
-		ChannelHandle channel;
-		PlaybackHandle handle;
-		bool stream;
-		bool loop;
-		bool is3D;
+		AudioClip* clip = nullptr;
+		ChannelHandle channel = MasterChannel;
+		PlaybackHandle handle = U32_MAX;
+		bool stream = false;
+		bool loop = false;
+		bool is3D = false;
+		bool flag = false;
 
-		F32 volume;
-		F32 pitch;
+		F32 volume = 1.0f;
+		F32 pitch = 1.0f;
+		F32 fadeSeconds = 0.015f;
+		F32 minDistance = 32.0f;
+		F32 maxDistance = 600.0f;
+		F32 rolloff = 1.0f;
 
-		EffectConfig effect;
+		EffectConfig effect{};
 
-		glm::vec3 position;
-		glm::vec3 forward;
-		glm::vec3 up;
-		glm::vec3 velocity;
+		Vector3 position{ 0.0f };
+		Vector3 forward{ 0.0f, 0.0f, -1.0f };
+		Vector3 up{ 0.0f, 1.0f, 0.0f };
+		Vector3 velocity{ 0.0f };
 	};
 
 	struct AudioInstance
@@ -175,14 +191,18 @@ private:
 		bool isStream = false;
 		bool isLooping = false;
 		bool isStopping = false;
+		bool isPaused = false;
 		bool is3D = false;
+		bool reverbInitialized = false;
 
 		U32 channelCount = 2;
 		F32 targetVolume = 1.0f;
 		F32 currentVolume = 1.0f;
+		F32 volumeStepPerFrame = 0.0f;
 		F32 pitch = 1.0f;
 
-		ChannelHandle channel;
+		ChannelHandle channel = MasterChannel;
+		std::shared_ptr<AudioClip> clipRef;
 
 		verblib reverb;
 		ma_spatializer spatializer;
@@ -197,13 +217,16 @@ private:
 
 		std::atomic<bool> active{ false };
 		std::atomic<bool> inUse{ false };
+		std::atomic<bool> pendingRelease{ false };
 	};
 
 	struct Channel
 	{
 		F32 targetVolume = 1.0f;
 		F32 currentVolume = 1.0f;
-		U32 effects;
+		bool muted = false;
+		bool paused = false;
+		U32 effects = 0;
 
 		ma_lpf lowpass;
 		ma_delay echo;
@@ -218,20 +241,45 @@ private:
 
 public:
 	static PlaybackHandle Play(std::shared_ptr<AudioClip> clip, AudioClipConfig config = {});
-	static void Stop(PlaybackHandle handle);
-	static void SetClipVolume(PlaybackHandle handle, F32 volume);
+	static void Stop(PlaybackHandle handle, F32 fadeOutSeconds = 0.015f);
+	static void Pause(PlaybackHandle handle);
+	static void Resume(PlaybackHandle handle);
+	static bool IsPlaying(PlaybackHandle handle);
+	static void SetClipVolume(PlaybackHandle handle, F32 volume, F32 fadeSeconds = 0.02f);
 	static void SetClipPitch(PlaybackHandle handle, F32 pitch);
+
+	// Music player with automatic crossfade on the built-in "Music" bus
+	static PlaybackHandle PlayMusic(std::shared_ptr<AudioClip> clip, F32 fadeSeconds = 1.0f, F32 volume = 1.0f);
+	static void StopMusic(F32 fadeSeconds = 1.0f);
+	static PlaybackHandle ActiveMusicHandle();
+
+	// Built-in mixer buses
+	static ChannelHandle MusicChannel();
+	static ChannelHandle SFXChannel();
+	static ChannelHandle AmbientChannel();
+	static ChannelHandle UIChannel();
+
+	// Master & Channel controls
+	static void SetMasterVolume(F32 volume);
+	static F32 GetMasterVolume();
 
 	static ChannelHandle CreateChannel(const String& name);
 	static ChannelHandle GetChannel(const String& name);
 	static void SetChannelVolume(ChannelHandle handle, F32 volume);
-	static void SetChannelPitch(ChannelHandle handle, F32 pitch);
+	static F32 GetChannelVolume(ChannelHandle handle);
+	static void SetChannelMuted(ChannelHandle handle, bool muted);
+	static bool IsChannelMuted(ChannelHandle handle);
+	static void PauseChannel(ChannelHandle handle);
+	static void ResumeChannel(ChannelHandle handle);
+	static void StopChannel(ChannelHandle handle, F32 fadeOutSeconds = 0.05f);
+	static void StopAll(F32 fadeOutSeconds = 0.05f);
+
 	static void AddChannelEffect(ChannelHandle handle, EffectConfig config);
 	static void RemoveChannelEffect(ChannelHandle handle, AudioEffectType type);
 	static void UpdateChannelEffect(ChannelHandle handle, EffectConfig config);
 
-	static void SetListener(const glm::vec3& position, const glm::vec3& forward, const glm::vec3& up);
-	static void SetClipPosition(PlaybackHandle handle, const glm::vec3& position, const glm::vec3& velocity = { });
+	static void SetListener(const Vector3& position, const Vector3& forward, const Vector3& up);
+	static void SetClipPosition(PlaybackHandle handle, const Vector3& position, const Vector3& velocity = { });
 
 	static void ChangeDevice(const U32& inputDeviceId, const U32& outputDeviceId);
 
@@ -280,6 +328,17 @@ private:
 
 	static U32 defaultOutputDevice;
 	static U32 defaultInputDevice;
+
+	static ChannelHandle musicChannel;
+	static ChannelHandle sfxChannel;
+	static ChannelHandle ambientChannel;
+	static ChannelHandle uiChannel;
+	static PlaybackHandle activeMusicHandle;
+	static AudioClip* activeMusicClip;
+
+	static alignas(16) F32 scratchTemp[4096 * 8];
+	static alignas(16) F32 scratchResample[8192 * 8];
+	static alignas(16) F32 scratchSpatial[4096 * 8];
 
 	static F32 envelope;
 	static F32 attackCoeff;

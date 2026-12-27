@@ -1,0 +1,27 @@
+// Nihility UI Shared Theme Tokens, Styles, and Reusable Components
+
+$bgDark      = #121318
+$surface     = #1b1c23
+$surfaceAlt  = #23252f
+$border      = #363946
+$accent      = #4d94e6
+$success     = #368854
+$danger      = #94393f
+$textPrimary = #f0f2fa
+$textMuted   = #8e93a4
+
+@style Card | bg $surface | border 1 $border | radius 6
+@style PrimaryBtn | bg $accent | radius 4 | hover
+@style SubtleBtn | bg $surfaceAlt | border 1 $border | radius 4 | hover
+@style DangerBtn | bg $danger | radius 4 | hover
+
+@def ActionButton(label, action, bg = $surfaceAlt)
+    button $label | size 100pw 30px | bg $bg | radius 4 | hover | onClick -> $action
+
+@def TitledCard(title, w = 320px, accent = $accent)
+    column | width $w | fit | gap 8 | pad 12 | use Card
+        row | height 24px | gap 8
+            panel | size 3px 20px | bg $accent | ghost
+            text $title | size 100pw 24px | font 16px $textPrimary vcenter | ghost
+        @slot
+

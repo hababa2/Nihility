@@ -5,7 +5,7 @@
 #include "Core/Containers.hpp"
 #include "Containers/CircularQueue.hpp"
 
-#include "glm/glm.hpp"
+#include <mutex>
 
 enum class NH_API ButtonCode
 {
@@ -152,6 +152,15 @@ enum class NH_API ButtonCode
 	OemFjTouroku = 0x94,
 	OemFjLoya = 0x95,
 	OemFjRoya = 0x96,
+	GamepadGuide = 0x97,
+	GamepadMisc = 0x98,
+	GamepadTouchpad = 0x99,
+	GamepadLeftTouchpadClick = 0x9A,
+	GamepadRightTouchpadClick = 0x9B,
+	GamepadPaddle1 = 0x9C,
+	GamepadPaddle2 = 0x9D,
+	GamepadPaddle3 = 0x9E,
+	GamepadPaddle4 = 0x9F,
 	LShift = 0xA0,
 	RShift = 0xA1,
 	LCtrl = 0xA2,
@@ -253,8 +262,24 @@ enum class NH_API AxisCode
 	RightJoystickY,
 	LeftTrigger,
 	RightTrigger,
+	LeftTrackpadX,
+	LeftTrackpadY,
+	RightTrackpadX,
+	RightTrackpadY,
 
 	COUNT
+};
+
+enum class NH_API ControllerType : U8
+{
+	Unknown = 0,
+	Xbox,
+	DualShock4,
+	DualSense,
+	SwitchPro,
+	SteamTriton,
+	SteamLegacy,
+	GenericHID
 };
 
 enum class NH_API InputType
@@ -263,7 +288,8 @@ enum class NH_API InputType
 	Unpress,
 	DoublePress,
 	Hold,
-	Release
+	Release,
+	Down
 };
 
 enum class NH_API TriggerEffectType
@@ -391,30 +417,75 @@ struct Overlapped
 	void* hEvent;
 };
 
+struct GenericHIDAxis
+{
+	U16 usagePage = 0;
+	U16 usage = 0;
+	U16 bitSize = 0;
+	I32 logicalMin = 0;
+	I32 logicalMax = 0;
+	bool isSigned = false;
+	bool hasNull = false;
+	F32 initialNorm = 0.0f;
+	bool hasInitialSample = false;
+};
+
+struct GenericHIDButtonRange
+{
+	U16 usagePage = 0;
+	U16 usageMin = 0;
+	U16 usageMax = 0;
+};
+
+struct GenericHIDLayout
+{
+	bool initialized = false;
+	Vector<GenericHIDAxis> axes;
+	Vector<GenericHIDButtonRange> buttonRanges;
+	bool hasHat = false;
+	GenericHIDAxis hatAxis{};
+	bool swapZRxTriggerLayout = false;
+	bool axesCalibrated = false;
+};
+
 struct Controller
 {
 	static const U32 inputCount = 64;
-	static const U32 maxNameLength = 128;
+	static const U32 maxNameLength = 260;
 
-	// Inputs
-	bool connected;
-	void* deviceHandle;
-	CW deviceName[maxNameLength];
-	CW productName[maxNameLength];
-	CW manufacturerName[maxNameLength];
+	bool connected = false;
+	ControllerType type = ControllerType::Unknown;
+	U32 vendorId = 0;
+	U32 productId = 0;
+	U16 usagePage = 0;
+	U16 usage = 0;
+	void* deviceHandle = nullptr;
+	CW deviceName[maxNameLength]{};
+	CW productName[maxNameLength]{};
+	CW manufacturerName[maxNameLength]{};
 
-	// Outputs
-	F32 leftRumble;
-	F32 rightRumble;
-	F32 ledRed;
-	F32 ledGreen;
-	F32 ledBlue;
-	TriggerEffect leftTriggerEffect;
-	TriggerEffect rightTriggerEffect;
+	F32 leftRumble = 0.0f;
+	F32 rightRumble = 0.0f;
+	F32 ledRed = 0.0f;
+	F32 ledGreen = 0.0f;
+	F32 ledBlue = 0.0f;
+	TriggerEffect leftTriggerEffect{};
+	TriggerEffect rightTriggerEffect{};
 
-	U8 outputBuffer[96];
-	void* outputFile;
-	Overlapped overlapped;
+	U8 outputBuffer[96]{};
+	U8 inputBuffer[128]{};
+	void* outputFile = nullptr;
+	Overlapped overlapped{};
+	Overlapped readOverlapped{};
+	bool readPending = false;
+	bool isBluetooth = false;
+	bool receivedRawInput = false;
+	bool lizardModeDisabled = false;
+	U8 switchPacketCounter = 0;
+	F64 lastMaintenanceTime = 0.0;
+	F64 lastRumbleTime = 0.0;
+
+	GenericHIDLayout genericLayout{};
 };
 
 struct RawInputHeader
@@ -471,6 +542,46 @@ struct tagRID_DEVICE_INFO_HID;
 struct _HIDP_PREPARSED_DATA;
 struct HWND__;
 
+struct NH_API InputActionMap
+{
+	String name;
+	Vector<ButtonCode> bindings;
+};
+
+struct NH_API InputAxisButtonBinding
+{
+	ButtonCode code = ButtonCode::COUNT;
+	F32 scale = 1.0f;
+};
+
+struct NH_API InputAxisStickBinding
+{
+	AxisCode code = AxisCode::COUNT;
+	F32 scale = 1.0f;
+};
+
+struct NH_API InputAxisMap
+{
+	String name;
+	Vector<InputAxisButtonBinding> buttonBindings;
+	Vector<InputAxisStickBinding> axisBindings;
+};
+
+struct NH_API InputCaptureResult
+{
+	bool captured = false;
+	bool isAxis = false;
+	bool cancelled = false;
+	ButtonCode button = ButtonCode::COUNT;
+	AxisCode axis = AxisCode::COUNT;
+	F32 axisDirection = 1.0f;
+};
+
+struct NH_API InputBindingsChangedEvent
+{
+	String actionOrAxisName;
+};
+
 class NH_API Input
 {
 	struct ButtonState
@@ -507,8 +618,59 @@ public:
 	static void SetControllerTriggerEffect(TriggerEffectType type, Trigger trigger);
 
 	static void BindAction(const StringView& actionName, ButtonCode code);
+	static void UnbindAction(const StringView& actionName, ButtonCode code);
+	static void ReplaceActionBinding(const StringView& actionName, U32 bindingIndex, ButtonCode newCode);
+	static void ClearActionBindings(const StringView& actionName);
+	static void RemoveAction(const StringView& actionName);
+	static bool RenameAction(const StringView& oldName, const StringView& newName);
+
 	static void BindAxis(const StringView& axisName, ButtonCode code, F32 scale);
 	static void BindAxis(const StringView& axisName, AxisCode code, F32 scale);
+	static void UnbindAxisButton(const StringView& axisName, ButtonCode code);
+	static void UnbindAxisStick(const StringView& axisName, AxisCode code);
+	static void ReplaceAxisButtonBinding(const StringView& axisName, U32 bindingIndex, ButtonCode newCode, F32 newScale);
+	static void ReplaceAxisStickBinding(const StringView& axisName, U32 bindingIndex, AxisCode newCode, F32 newScale);
+	static void ClearAxisBindings(const StringView& axisName);
+	static void RemoveAxis(const StringView& axisName);
+	static bool RenameAxis(const StringView& oldName, const StringView& newName);
+
+	static void ClearAllBindings();
+
+	// Structured map inspection (for Editor & in-game keybind menus / HUD prompts)
+	static const Vector<InputActionMap>& GetActionMaps();
+	static const Vector<InputAxisMap>& GetAxisMaps();
+	static const InputActionMap* FindActionMap(StringView actionName);
+	static const InputAxisMap* FindAxisMap(StringView axisName);
+	static StringView GetActionBindingDisplayName(StringView actionName, U32 bindingIndex = 0);
+
+	// Human-readable name conversion
+	static StringView ButtonCodeToName(ButtonCode code);
+	static bool NameToButtonCode(StringView name, ButtonCode& outCode);
+	static StringView AxisCodeToName(AxisCode code);
+	static bool NameToAxisCode(StringView name, AxisCode& outCode);
+
+	// Interactive "Press any key / button / stick" rebind capture
+	static void BeginRebindCapture(
+		bool allowButtons = true,
+		bool allowAxes = false,
+		bool allowMouse = true,
+		bool allowGamepad = true,
+		ButtonCode cancelKey = ButtonCode::Escape);
+	static bool IsRebindCaptureActive();
+	static void CancelRebindCapture();
+	static bool PollRebindCapture(InputCaptureResult& outResult);
+
+	// Project defaults (config://input.cfg) & user runtime overrides (user://input_overrides.cfg)
+	static void SeedBuiltInDefaults();
+	static bool SaveProjectDefaults(StringView virtualPath = "config://input.cfg");
+	static bool LoadProjectDefaults(StringView virtualPath = "config://input.cfg", bool seedIfMissing = true);
+	static bool SaveUserBindings(StringView virtualPath = "user://input_overrides.cfg");
+	static bool LoadUserBindings(StringView virtualPath = "user://input_overrides.cfg");
+	static void ResetActionToDefault(StringView actionName);
+	static void ResetAxisToDefault(StringView axisName);
+	static void ResetAllToDefaults();
+	static String SerializeBindingsToText();
+	static bool DeserializeBindingsFromText(StringView text, bool clearExisting = true);
 
 	static bool GetAction(const StringView& actionName, InputType type);
 	static F32 GetAxis(const StringView& axisName);
@@ -527,9 +689,9 @@ public:
 	static bool OnButtonHold(ButtonCode code);
 	static bool OnButtonRepeat(ButtonCode code);
 	static bool OnButtonRelease(ButtonCode code);
-	static glm::vec2 MousePosition();
-	static glm::vec2 PreviousMousePos();
-	static glm::vec2 MouseDelta();
+	static Vector2 MousePosition();
+	static Vector2 PreviousMousePos();
+	static Vector2 MouseDelta();
 	static void ConsumeInput();
 	static I16 MouseWheelDelta();
 	static I16 MouseHWheelDelta();
@@ -537,36 +699,66 @@ public:
 	static void QueueChar(C c);
 	static Vector<C> GetAndClearTextInputQueue();
 
+	static U32 GetConnectedControllerCount();
+	static ControllerType GetActiveControllerType();
+	static String GetActiveControllerName();
+	static void SetStickDeadzone(F32 deadzone);
+	static F32 StickDeadzone();
+
 private:
 	static bool Initialize();
 	static void RegisterDevices();
+	static void EnumerateConnectedControllers();
 	static void Shutdown();
 
 	static void Update();
+	static void BeginFixedStep();
+	static void EndFixedStep();
+	static void ClearFixedLatches();
 	static void UpdateRawInput(I64 lParam);
 	static void UpdateConnectionStatus(void* deviceHandle, U64 status);
 	static void ConnectHIDJoystick(void* deviceHandle);
 	static void DisconnectHIDJoystick(void* deviceHandle);
 	static void UpdateDualshock4(U32 index, U8 rawData[], UL32 byteCount);
 	static void UpdateDualsense(U32 index, U8 rawData[], UL32 byteCount);
+	static void UpdateSwitchPro(U32 index, U8 rawData[], UL32 byteCount);
+	static void UpdateSteamTriton(U32 index, U8 rawData[], UL32 byteCount);
+	static void UpdateSteamLegacy(U32 index, U8 rawData[], UL32 byteCount);
+	static void PollHIDControllers();
+	static void InitSwitchPro(Controller& controller);
+	static void SendSteamTritonFeature(Controller& controller, U8 cmdId, const U8* payload = nullptr, U8 payloadLen = 0);
+	static void MaintainSteamTriton(Controller& controller);
+	static void SendSteamTritonRumble(Controller& controller);
+	static void SendDualsenseOutput(Controller& controller, bool waitForCompletion = false);
+	static void FlushControllerEffects();
 	static void UpdateXboxControllers();
+	static void InitGenericHIDLayout(Controller& controller, _HIDP_PREPARSED_DATA* preparsedData);
 	static void ParseGenericController(U32 index, U8 rawData[], UL32 dataSize, _HIDP_PREPARSED_DATA* preparsedData);
 
 	static void SetDualsenseTriggerEffect(U8* dst, TriggerEffect effect);
 	static void UpdateButtonState(ButtonCode code, bool value);
 	static void UpdateAxisState(AxisCode code, F32 value);
+	static void RebuildFastLookupMaps();
+	static void ProcessRebindCapture();
 
 	static bool IsXboxController(CW* deviceName);
-	static bool IsDualshock4(tagRID_DEVICE_INFO_HID info);
-	static bool IsDualsense(tagRID_DEVICE_INFO_HID info);
-	static U32 MakeReflectedCRC32(U8* data, U32 byteCount);
+	static bool IsDualshock4(U32 vendorId, U32 productId);
+	static bool IsDualsense(U32 vendorId, U32 productId);
+	static bool IsSwitchPro(U32 vendorId, U32 productId);
+	static bool IsSteamTriton(U32 vendorId, U32 productId);
+	static bool IsSteamLegacy(U32 vendorId, U32 productId);
+	static ControllerType ClassifyHIDController(U32 vendorId, U32 productId, U16 usagePage, U16 usage);
 
 	static bool useController;
 	static U32 activeController;
+	static F32 stickDeadzone;
 
 	static InputState osStates;
 	static InputState currentStates;
 	static InputState previousStates;
+	static bool fixedPressed[*ButtonCode::COUNT];
+	static bool fixedReleased[*ButtonCode::COUNT];
+	static bool inFixedStep;
 	static CircularQueue<ButtonEvent> eventQueue;
 	static Vector<Controller> controllers;
 	static F64 currentTimestamp;
@@ -576,6 +768,20 @@ private:
 	static Hashmap<U64, Vector<ButtonCode>> actionBindings;
 	static Hashmap<U64, Vector<ButtonAxisBinding>> buttonAxisBindings;
 	static Hashmap<U64, Vector<JoystickAxisBinding>> joystickAxisBindings;
+	static Vector<InputActionMap> actionMaps;
+	static Vector<InputAxisMap> axisMaps;
+	static Vector<InputActionMap> defaultActionMaps;
+	static Vector<InputAxisMap> defaultAxisMaps;
+
+	static bool rebindActive;
+	static bool rebindAllowButtons;
+	static bool rebindAllowAxes;
+	static bool rebindAllowMouse;
+	static bool rebindAllowGamepad;
+	static bool rebindSkipFirstFrame;
+	static ButtonCode rebindCancelKey;
+	static bool hasRebindResult;
+	static InputCaptureResult rebindResult;
 
 	static F32 mouseSensitivity;
 	static I16 mouseWheelDelta;
@@ -586,8 +792,12 @@ private:
 	static F32 deltaMousePosY;
 	static F32 deltaRawMousePosX;
 	static F32 deltaRawMousePosY;
+	static bool hasLastRawAbsoluteMouse;
+	static I32 lastRawAbsoluteX;
+	static I32 lastRawAbsoluteY;
 
 	static bool inputConsumed;
+	static std::mutex textInputMutex;
 	static Vector<C> textInputQueue;
 
 	static HWND__* hwnd;

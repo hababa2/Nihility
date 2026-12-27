@@ -16,6 +16,7 @@ struct VertexInput
 	float2 uv;
 	float4 color;
 	uint texIndex;
+	uint normalTexIndex;
 };
 
 struct VertexOutput
@@ -24,6 +25,13 @@ struct VertexOutput
 	float2 uv;
 	float4 color;
 	nointerpolation uint fragTexIndex;
+	nointerpolation uint fragNormalTexIndex;
+};
+
+struct FragmentOutput
+{
+	float4 albedo : SV_Target0;
+	float4 normal : SV_Target1;
 };
 
 [PipelineState("TriangleList", "None")]
@@ -36,12 +44,25 @@ VertexOutput vertexMain(VertexInput input)
 	output.uv = input.uv;
 	output.color = input.color;
 	output.fragTexIndex = input.texIndex;
+	output.fragNormalTexIndex = input.normalTexIndex;
 
 	return output;
 }
 
 [shader("fragment")]
-float4 fragmentMain(VertexOutput input) : SV_Target
+FragmentOutput fragmentMain(VertexOutput input)
 {
-	return globalTextures[NonUniformResourceIndex(input.fragTexIndex)].Sample(input.uv) * input.color;
-}
+	float4 texColor = globalTextures[NonUniformResourceIndex(input.fragTexIndex)].Sample(input.uv) * input.color;
+	if (texColor.a <= 0.001) { discard; }
+
+	float3 encodedNormal = float3(0.5, 0.5, 1.0);
+	if (input.fragNormalTexIndex != 0xFFFFFFFFu)
+	{
+		encodedNormal = globalTextures[NonUniformResourceIndex(input.fragNormalTexIndex)].Sample(input.uv).rgb;
+	}
+
+	FragmentOutput outGBuffer;
+	outGBuffer.albedo = texColor;
+	outGBuffer.normal = float4(encodedNormal, texColor.a);
+	return outGBuffer;
+}

@@ -1,10 +1,16 @@
 #include "includes/ShaderTypes.h"
 
-[[vk::binding(0, 0)]] Sampler2D<float4> inputImage;
-[[vk::binding(1, 0)]] RWTexture2D<float4> outputImage;
+[[vk::binding(0, 0)]] Texture2D<float4> giMaterialMap;
+[[vk::binding(1, 0)]] Texture2D<float4> inShR;
+[[vk::binding(2, 0)]] Texture2D<float4> inShG;
+[[vk::binding(3, 0)]] Texture2D<float4> inShB;
+[[vk::binding(4, 0)]] RWTexture2D<float4> outShR;
+[[vk::binding(5, 0)]] RWTexture2D<float4> outShG;
+[[vk::binding(6, 0)]] RWTexture2D<float4> outShB;
 
-struct PushConstants {
-    float2 direction;
+struct PushConstants
+{
+	int2 direction;
 };
 [[vk::push_constant]] PushConstants pc;
 
@@ -12,29 +18,52 @@ struct PushConstants {
 [numthreads(16, 16, 1)]
 void main(uint3 threadId : SV_DispatchThreadID)
 {
-    float2 size;
-    outputImage.GetDimensions(size.x, size.y);
-    int2 coord = int2(threadId.xy);
-    
-    if (coord.x >= (int)size.x || coord.y >= (int)size.y) return;
+	float2 size;
+	outShR.GetDimensions(size.x, size.y);
+	int2 coord = int2(threadId.xy);
 
-    float2 texelSize = 1.0 / size;
-    
-    float2 uv = (float2(coord) + 0.5) * texelSize;
+	if (coord.x >= (int)size.x || coord.y >= (int)size.y) { return; }
 
-    float offset[3] = { 0.0, 1.3846153846, 3.2307692308 };
-    float weight[3] = { 0.2270270270, 0.3162162162, 0.0702702703 };
+	float4 centerMat = giMaterialMap.Load(int3(coord, 0));
+	bool centerIsWall = (centerMat.a >= 0.99 && centerMat.r < 0.5);
+	bool centerIsEntity = (centerMat.a >= 0.99 && centerMat.r >= 0.5);
 
-    float3 result = inputImage.SampleLevel(uv, 0.0).rgb * weight[0];
+	// Keep solid wall pixels clean zero; composite.slang samples open-air surface SH via Inside-SDF
+	if (centerIsWall)
+	{
+		outShR[coord] = float4(0.0, 0.0, 0.0, 0.0);
+		outShG[coord] = float4(0.0, 0.0, 0.0, 0.0);
+		outShB[coord] = float4(0.0, 0.0, 0.0, 0.0);
+		return;
+	}
 
-    float blurRadius = 1.0;
+	const float weights[7] = { 0.03663, 0.11128, 0.21675, 0.27068, 0.21675, 0.11128, 0.03663 };
+	int2 maxCoord = int2(int(size.x) - 1, int(size.y) - 1);
 
-    for (int i = 1; i < 3; ++i)
-    {
-        float2 d = pc.direction * offset[i] * texelSize * blurRadius;
-        result += inputImage.SampleLevel(uv + d, 0.0).rgb * weight[i];
-        result += inputImage.SampleLevel(uv - d, 0.0).rgb * weight[i];
-    }
+	float3 sumR = float3(0.0);
+	float3 sumG = float3(0.0);
+	float3 sumB = float3(0.0);
+	float totalWeight = 0.0;
 
-    outputImage[coord] = float4(result, 1.0);
+	for (int k = -3; k <= 3; ++k)
+	{
+		int2 sampleCoord = clamp(coord + pc.direction * k, int2(0, 0), maxCoord);
+		float4 sampleMat = giMaterialMap.Load(int3(sampleCoord, 0));
+		bool sampleIsWall = (sampleMat.a >= 0.99 && sampleMat.r < 0.5);
+		bool sampleIsEntity = (sampleMat.a >= 0.99 && sampleMat.r >= 0.5);
+
+		// Never blur across solid walls, and keep entity pixels separate from open-air shadow pixels
+		if (sampleIsWall || (sampleIsEntity != centerIsEntity)) { continue; }
+
+		float w = weights[k + 3];
+		sumR += inShR.Load(int3(sampleCoord, 0)).rgb * w;
+		sumG += inShG.Load(int3(sampleCoord, 0)).rgb * w;
+		sumB += inShB.Load(int3(sampleCoord, 0)).rgb * w;
+		totalWeight += w;
+	}
+
+	float invW = (totalWeight > 1e-5) ? (1.0 / totalWeight) : 0.0;
+	outShR[coord] = float4(sumR * invW, 1.0);
+	outShG[coord] = float4(sumG * invW, 1.0);
+	outShB[coord] = float4(sumB * invW, 1.0);
 }

@@ -7,7 +7,7 @@ PhysicalDevice::PhysicalDevice(VkPhysicalDevice_T* vkPhysicalDevice, VkSurfaceKH
 	U32 queueFamilyCount;
 	vkGetPhysicalDeviceQueueFamilyProperties(vkPhysicalDevice, &queueFamilyCount, nullptr);
 	Vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount, {});
-	vkGetPhysicalDeviceQueueFamilyProperties(vkPhysicalDevice, &queueFamilyCount, queueFamilies.data());
+	vkGetPhysicalDeviceQueueFamilyProperties(vkPhysicalDevice, &queueFamilyCount, queueFamilies.Data());
 
 	VkPhysicalDeviceProperties properties{};
 	VkPhysicalDeviceFeatures2 features2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
@@ -27,6 +27,7 @@ PhysicalDevice::PhysicalDevice(VkPhysicalDevice_T* vkPhysicalDevice, VkSurfaceKH
 	features.multiDrawIndirect = features2.features.multiDrawIndirect;
 	features.samplerAnisotropy = features2.features.samplerAnisotropy;
 	features.maxSamplerAnisotropy = properties.limits.maxSamplerAnisotropy;
+	timestampPeriod = properties.limits.timestampPeriod;
 
 	if (properties.apiVersion < VK_API_VERSION_1_3) { return; }
 	if (!features2.features.samplerAnisotropy || !features2.features.wideLines ||
@@ -43,6 +44,11 @@ PhysicalDevice::PhysicalDevice(VkPhysicalDevice_T* vkPhysicalDevice, VkSurfaceKH
 	computeQueueIndex = FindQueueIndex(VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT, queueFamilies);
 	transferQueueIndex = FindQueueIndex(VK_QUEUE_TRANSFER_BIT, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT, queueFamilies);
 
+	if (graphicsQueueIndex < queueFamilies.Size())
+	{
+		graphicsTimestampValidBits = queueFamilies[graphicsQueueIndex].timestampValidBits;
+	}
+
 	if (presentQueueIndex == U32_MAX) { return; }
 
 	suitable = true;
@@ -51,7 +57,9 @@ PhysicalDevice::PhysicalDevice(VkPhysicalDevice_T* vkPhysicalDevice, VkSurfaceKH
 PhysicalDevice::PhysicalDevice(PhysicalDevice&& other) noexcept :
 	vkPhysicalDevice(other.vkPhysicalDevice), presentQueueIndex(other.presentQueueIndex), graphicsQueueIndex(other.graphicsQueueIndex),
 	computeQueueIndex(other.computeQueueIndex), transferQueueIndex(other.transferQueueIndex),
-	maxSampleCount(other.maxSampleCount), suitable(other.suitable), discrete(other.discrete)
+	features(other.features), maxSampleCount(other.maxSampleCount),
+	timestampPeriod(other.timestampPeriod), graphicsTimestampValidBits(other.graphicsTimestampValidBits),
+	suitable(other.suitable), discrete(other.discrete)
 {}
 
 PhysicalDevice& PhysicalDevice::operator=(PhysicalDevice&& other) noexcept
@@ -61,7 +69,10 @@ PhysicalDevice& PhysicalDevice::operator=(PhysicalDevice&& other) noexcept
 	graphicsQueueIndex = other.graphicsQueueIndex;
 	computeQueueIndex = other.computeQueueIndex;
 	transferQueueIndex = other.transferQueueIndex;
+	features = other.features;
 	maxSampleCount = other.maxSampleCount;
+	timestampPeriod = other.timestampPeriod;
+	graphicsTimestampValidBits = other.graphicsTimestampValidBits;
 	suitable = other.suitable;
 	discrete = other.discrete;
 
@@ -77,7 +88,7 @@ U32 PhysicalDevice::FindPresentQueueIndex(VkSurfaceKHR_T* vkSurface, const Vecto
 {
 	VkBool32 presentSupport = VK_FALSE;
 
-	for (U32 i = 0; i < (U32)queueFamilies.size(); ++i)
+	for (U32 i = 0; i < (U32)queueFamilies.Size(); ++i)
 	{
 		if (vkGetPhysicalDeviceSurfaceSupportKHR(vkPhysicalDevice, i, vkSurface, &presentSupport) != VK_SUCCESS) { return U32_MAX; }
 		if (presentSupport) { return i; }

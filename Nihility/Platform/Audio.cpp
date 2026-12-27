@@ -41,6 +41,17 @@ Vector<ma_device_info> Audio::inputDevices;
 U32 Audio::defaultOutputDevice = U32_MAX;
 U32 Audio::defaultInputDevice = U32_MAX;
 
+ChannelHandle Audio::musicChannel = MasterChannel;
+ChannelHandle Audio::sfxChannel = MasterChannel;
+ChannelHandle Audio::ambientChannel = MasterChannel;
+ChannelHandle Audio::uiChannel = MasterChannel;
+PlaybackHandle Audio::activeMusicHandle = U32_MAX;
+AudioClip* Audio::activeMusicClip = nullptr;
+
+alignas(16) F32 Audio::scratchTemp[4096 * 8] = {};
+alignas(16) F32 Audio::scratchResample[8192 * 8] = {};
+alignas(16) F32 Audio::scratchSpatial[4096 * 8] = {};
+
 F32 Audio::envelope = 0.0f;
 F32 Audio::attackCoeff = 0.0f;
 F32 Audio::releaseCoeff = 0.0f;
@@ -101,10 +112,10 @@ bool Audio::Initialize(const AudioSystemConfig& config)
 	U32 channelCount = 2;
 	U32 sampleRate = 48000;
 
-	if (defaultInputDevice != U32_MAX)
+	if (defaultOutputDevice != U32_MAX && outputDevices[defaultOutputDevice].nativeDataFormatCount > 0)
 	{
 		const ma_device_info& defaultOutput = outputDevices[defaultOutputDevice];
-		channelCount = defaultOutput.nativeDataFormats[0].channels;
+		channelCount = Math::Clamp(defaultOutput.nativeDataFormats[0].channels, 2u, 8u);
 		sampleRate = defaultOutput.nativeDataFormats[0].sampleRate;
 	}
 
@@ -147,9 +158,9 @@ bool Audio::Initialize(const AudioSystemConfig& config)
 		return false;
 	}
 
-	attackCoeff = glm::exp(-1.0f / (0.001f * device.sampleRate));
-	releaseCoeff = glm::exp(-1.0f / (0.1f * device.sampleRate));
-	ceilingLinear = glm::pow(10.0f, -1.0f / 20.0f);
+	attackCoeff = Math::Exp(-1.0f / (0.001f * device.sampleRate));
+	releaseCoeff = Math::Exp(-1.0f / (0.1f * device.sampleRate));
+	ceilingLinear = Math::Pow(10.0f, -1.0f / 20.0f);
 
 	ma_spatializer_listener_config listenerConfig = ma_spatializer_listener_config_init(deviceConfig.playback.channels);
 	ma_spatializer_listener_init(&listenerConfig, &callbacks, &listener);
@@ -174,6 +185,14 @@ bool Audio::Initialize(const AudioSystemConfig& config)
 		return false;
 	}
 
+	// Create standard game mixer buses
+	musicChannel = CreateChannel("Music");
+	sfxChannel = CreateChannel("SFX");
+	ambientChannel = CreateChannel("Ambient");
+	uiChannel = CreateChannel("UI");
+	activeMusicHandle = U32_MAX;
+	activeMusicClip = nullptr;
+
 	return true;
 }
 
@@ -187,8 +206,13 @@ bool Audio::EnumerateDevices()
 	ma_result res = ma_context_get_devices(&context, &pPlaybackInfos, &playbackCount, &pCaptureInfos, &captureCount);
 	if (res != MA_SUCCESS) { return false; }
 
-	outputDevices.assign(pPlaybackInfos, pPlaybackInfos + playbackCount);
-	inputDevices.assign(pCaptureInfos, pCaptureInfos + captureCount);
+	outputDevices.Clear();
+	outputDevices.Reserve(playbackCount);
+	for (ma_uint32 idx = 0; idx < playbackCount; ++idx) { outputDevices.Push(pPlaybackInfos[idx]); }
+
+	inputDevices.Clear();
+	inputDevices.Reserve(captureCount);
+	for (ma_uint32 idx = 0; idx < captureCount; ++idx) { inputDevices.Push(pCaptureInfos[idx]); }
 
 	U32 i = 0;
 	for (ma_device_info& device : outputDevices)
@@ -217,6 +241,24 @@ void Audio::Shutdown()
 
 	ma_device_stop(&device);
 
+	for (U32 i = 0; i < MaxClips + MaxStreams; ++i)
+	{
+		if (audioInstances[i].active.load(std::memory_order_acquire) || audioInstances[i].inUse.load(std::memory_order_acquire))
+		{
+			CleanupAudioInstance(audioInstances[i]);
+		}
+		audioInstances[i].clipRef.reset();
+		audioInstances[i].pendingRelease.store(false, std::memory_order_release);
+		audioInstances[i].inUse.store(false, std::memory_order_release);
+	}
+	activeMusicHandle = U32_MAX;
+	activeMusicClip = nullptr;
+	channelRegistry.Clear();
+	for (U32 c = 0; c < MaxChannels; ++c)
+	{
+		channels[c].active.store(false, std::memory_order_release);
+	}
+
 	ma_spatializer_listener_uninit(&listener, &callbacks);
 	ma_channel_converter_uninit(&converter, &callbacks);
 
@@ -232,6 +274,23 @@ void Audio::Shutdown()
 
 void Audio::Update()
 {
+	// Release finished voice clip references safely on the main thread
+	for (U32 i = 0; i < MaxClips + MaxStreams; ++i)
+	{
+		AudioInstance& inst = audioInstances[i];
+		if (inst.pendingRelease.load(std::memory_order_acquire))
+		{
+			inst.clipRef.reset();
+			inst.pendingRelease.store(false, std::memory_order_release);
+			inst.inUse.store(false, std::memory_order_release);
+			if (activeMusicHandle == i)
+			{
+				activeMusicHandle = U32_MAX;
+				activeMusicClip = nullptr;
+			}
+		}
+	}
+
 	AudioCommand cmd;
 	while (commandQueue.Pop(cmd))
 	{
@@ -242,13 +301,13 @@ void Audio::Update()
 
 			if (cmd.stream)
 			{
-				ma_decoder_config decoderConfig = ma_decoder_config_init(ma_format_f32, cmd.clip->format.channelCount, 48000);
+				ma_decoder_config decoderConfig = ma_decoder_config_init(ma_format_f32, cmd.clip->format.channelCount, device.sampleRate);
 				decoderConfig.encodingFormat = ma_encoding_format_vorbis;
 
 				if (ma_decoder_init_memory(cmd.clip->audioData, cmd.clip->audioBytes, &decoderConfig, &audio.decoder) != MA_SUCCESS)
 				{
 					audio.active.store(false, std::memory_order_release);
-					audio.inUse.store(false, std::memory_order_release);
+					audio.pendingRelease.store(true, std::memory_order_release);
 					break;
 				}
 
@@ -267,11 +326,22 @@ void Audio::Update()
 			audio.isStream = cmd.stream;
 			audio.isLooping = cmd.loop;
 			audio.isStopping = false;
+			audio.isPaused = false;
 			audio.channel = cmd.channel;
 
 			audio.targetVolume = cmd.volume;
-			audio.currentVolume = 0.0f;
-			audio.pitch = glm::clamp(cmd.pitch, 0.1f, 4.0f);
+			const F32 fadeFrames = Math::Max(1.0f, cmd.fadeSeconds * static_cast<F32>(device.sampleRate));
+			if (cmd.fadeSeconds <= 0.0001f)
+			{
+				audio.currentVolume = cmd.volume;
+				audio.volumeStepPerFrame = 0.0f;
+			}
+			else
+			{
+				audio.currentVolume = 0.0f;
+				audio.volumeStepPerFrame = cmd.volume / fadeFrames;
+			}
+			audio.pitch = Math::Clamp(cmd.pitch, 0.1f, 4.0f);
 
 			U32 channelCount = cmd.clip->format.channelCount;
 
@@ -290,25 +360,19 @@ void Audio::Update()
 				ma_resampler_set_rate(&audio.resampler, (U32)(device.sampleRate * audio.pitch), device.sampleRate);
 			}
 
-			audio.channelCount = cmd.clip->format.channelCount;
+			audio.channelCount = channelCount;
 
-			verblib_initialize(&audio.reverb, device.sampleRate, channelCount);
-
-			if (audio.channel != MasterChannel && channels[audio.channel].effects & *AudioEffectType::Reverb)
+			audio.reverbInitialized = false;
+			if (audio.channel != MasterChannel && audio.channel < MaxChannels && (channels[audio.channel].effects & *AudioEffectType::Reverb))
 			{
-				verblib_set_room_size(&audio.reverb, DefaultReverb.reverb.roomSize);
-				verblib_set_damping(&audio.reverb, DefaultReverb.reverb.damping);
-				verblib_set_wet(&audio.reverb, DefaultReverb.reverb.wetDryMix);
-				verblib_set_dry(&audio.reverb, 1.0f - DefaultReverb.reverb.wetDryMix);
+				const ReverbParameters& rp = channels[audio.channel].reverbParams;
+				verblib_initialize(&audio.reverb, device.sampleRate, channelCount);
+				verblib_set_room_size(&audio.reverb, rp.roomSize);
+				verblib_set_damping(&audio.reverb, rp.damping);
+				verblib_set_wet(&audio.reverb, rp.wetDryMix);
+				verblib_set_dry(&audio.reverb, 1.0f - rp.wetDryMix);
 				verblib_set_width(&audio.reverb, 1.0f);
-			}
-			else
-			{
-				verblib_set_room_size(&audio.reverb, DefaultReverb.reverb.roomSize);
-				verblib_set_damping(&audio.reverb, DefaultReverb.reverb.damping);
-				verblib_set_wet(&audio.reverb, DefaultReverb.reverb.wetDryMix);
-				verblib_set_dry(&audio.reverb, 1.0f - DefaultReverb.reverb.wetDryMix);
-				verblib_set_width(&audio.reverb, 1.0f);
+				audio.reverbInitialized = true;
 			}
 
 			audio.is3D = cmd.is3D;
@@ -316,9 +380,9 @@ void Audio::Update()
 			if (cmd.is3D)
 			{
 				ma_spatializer_config spatConfig = ma_spatializer_config_init(audio.channelCount, device.playback.channels);
-				spatConfig.minDistance = 10.0f;
-				spatConfig.maxDistance = 1000.0f;
-				spatConfig.rolloff = 1.0f;
+				spatConfig.minDistance = Math::Max(1.0f, cmd.minDistance);
+				spatConfig.maxDistance = Math::Max(spatConfig.minDistance + 1.0f, cmd.maxDistance);
+				spatConfig.rolloff = Math::Max(0.0f, cmd.rolloff);
 				spatConfig.attenuationModel = ma_attenuation_model_linear;
 
 				ma_spatializer_init(&spatConfig, &callbacks, &audio.spatializer);
@@ -328,26 +392,45 @@ void Audio::Update()
 		} break;
 		case AudioCommandType::StopClip: {
 			AudioInstance& audio = audioInstances[cmd.handle];
-			if (audio.active && !audio.isStopping)
+			if (audio.active.load(std::memory_order_acquire) && !audio.isStopping)
 			{
 				audio.isStopping = true;
+				audio.isPaused = false;
 				audio.targetVolume = 0.0f;
+				const F32 fadeFrames = Math::Max(1.0f, cmd.fadeSeconds * static_cast<F32>(device.sampleRate));
+				audio.volumeStepPerFrame = -audio.currentVolume / fadeFrames;
+			}
+		} break;
+		case AudioCommandType::PauseClip: {
+			AudioInstance& audio = audioInstances[cmd.handle];
+			if (audio.active.load(std::memory_order_acquire))
+			{
+				audio.isPaused = true;
+			}
+		} break;
+		case AudioCommandType::ResumeClip: {
+			AudioInstance& audio = audioInstances[cmd.handle];
+			if (audio.active.load(std::memory_order_acquire))
+			{
+				audio.isPaused = false;
 			}
 		} break;
 		case AudioCommandType::SetClipVolume: {
 			AudioInstance& audio = audioInstances[cmd.handle];
 
-			if (audio.active)
+			if (audio.active.load(std::memory_order_acquire) && !audio.isStopping)
 			{
 				audio.targetVolume = cmd.volume;
+				const F32 fadeFrames = Math::Max(1.0f, cmd.fadeSeconds * static_cast<F32>(device.sampleRate));
+				audio.volumeStepPerFrame = (audio.targetVolume - audio.currentVolume) / fadeFrames;
 			}
 		} break;
 		case AudioCommandType::SetClipPitch: {
 			AudioInstance& audio = audioInstances[cmd.handle];
 
-			if (audio.active)
+			if (audio.active.load(std::memory_order_acquire))
 			{
-				audio.pitch = glm::clamp(cmd.pitch, 0.1f, 4.0f);
+				audio.pitch = Math::Clamp(cmd.pitch, 0.1f, 4.0f);
 
 				ma_resampler_set_rate(&audio.resampler, (U32)(device.sampleRate * audio.pitch), device.sampleRate);
 			}
@@ -355,6 +438,40 @@ void Audio::Update()
 		case AudioCommandType::SetChannelVolume: {
 			if (cmd.channel == MasterChannel || cmd.channel >= MaxChannels) { targetMasterVolume = cmd.volume; }
 			else { channels[cmd.channel].targetVolume = cmd.volume; }
+		} break;
+		case AudioCommandType::SetChannelMute: {
+			if (cmd.channel < MaxChannels) { channels[cmd.channel].muted = cmd.flag; }
+		} break;
+		case AudioCommandType::SetChannelPause: {
+			if (cmd.channel < MaxChannels) { channels[cmd.channel].paused = cmd.flag; }
+		} break;
+		case AudioCommandType::StopChannel: {
+			const F32 fadeFrames = Math::Max(1.0f, cmd.fadeSeconds * static_cast<F32>(device.sampleRate));
+			for (U32 i = 0; i < MaxClips + MaxStreams; ++i)
+			{
+				AudioInstance& audio = audioInstances[i];
+				if (audio.active.load(std::memory_order_acquire) && audio.channel == cmd.channel && !audio.isStopping)
+				{
+					audio.isStopping = true;
+					audio.isPaused = false;
+					audio.targetVolume = 0.0f;
+					audio.volumeStepPerFrame = -audio.currentVolume / fadeFrames;
+				}
+			}
+		} break;
+		case AudioCommandType::StopAll: {
+			const F32 fadeFrames = Math::Max(1.0f, cmd.fadeSeconds * static_cast<F32>(device.sampleRate));
+			for (U32 i = 0; i < MaxClips + MaxStreams; ++i)
+			{
+				AudioInstance& audio = audioInstances[i];
+				if (audio.active.load(std::memory_order_acquire) && !audio.isStopping)
+				{
+					audio.isStopping = true;
+					audio.isPaused = false;
+					audio.targetVolume = 0.0f;
+					audio.volumeStepPerFrame = -audio.currentVolume / fadeFrames;
+				}
+			}
 		} break;
 		case AudioCommandType::AddChannelEffect: {
 			Channel& channel = channels[cmd.channel];
@@ -495,13 +612,13 @@ void Audio::DataCallback(ma_device* pDevice, void* pOutput, const void* pInput, 
 		outputBuffer[i] = 0.0f;
 	}
 
-	frameCount = glm::min(frameCount, 4096u);
+	frameCount = Math::Min(frameCount, 4096u);
 
 	for (U32 c = 0; c < MaxChannels; ++c)
 	{
 		if (channels[c].active.load(std::memory_order_relaxed))
 		{
-			std::memset(channels[c].mixBuffer, 0, frameCount * 2 * sizeof(F32));
+			std::memset(channels[c].mixBuffer, 0, frameCount * pDevice->playback.channels * sizeof(F32));
 		}
 	}
 
@@ -514,13 +631,9 @@ void Audio::ProcessAudio(F32* outputBuffer, U32 frameCount)
 {
 	U32 channelCount = device.playback.channels;
 
-	F32* tempBuffer = nullptr;
-	F32* tempResampleBuffer = nullptr;
-	F32* spatializedBuffer = nullptr;
-
-	Memory::Allocate(&tempBuffer, 4096 * 8);
-	Memory::Allocate(&tempResampleBuffer, 8192 * 8);
-	Memory::Allocate(&spatializedBuffer, 4096 * 8);
+	F32* tempBuffer = scratchTemp;
+	F32* tempResampleBuffer = scratchResample;
+	F32* spatializedBuffer = scratchSpatial;
 
 	for (U32 i = 0; i < MaxClips + MaxStreams; ++i)
 	{
@@ -528,7 +641,11 @@ void Audio::ProcessAudio(F32* outputBuffer, U32 frameCount)
 
 		if (audio.active.load(std::memory_order_acquire))
 		{
+			if (audio.isPaused) { continue; }
+			if (audio.channel != MasterChannel && audio.channel < MaxChannels && channels[audio.channel].paused) { continue; }
+
 			U64 framesToMix = 0;
+			const U32 srcChannels = Math::Max(1u, audio.channelCount);
 
 			if (audio.pitch == 1.0f)
 			{
@@ -541,7 +658,7 @@ void Audio::ProcessAudio(F32* outputBuffer, U32 frameCount)
 						ma_data_source_seek_to_pcm_frame(audio.dataSource, 0);
 
 						U64 framesRead2 = 0;
-						ma_data_source_read_pcm_frames(audio.dataSource, tempBuffer + (framesToMix * 2), frameCount - framesToMix, &framesRead2);
+						ma_data_source_read_pcm_frames(audio.dataSource, tempBuffer + (framesToMix * srcChannels), frameCount - framesToMix, &framesRead2);
 						framesToMix += framesRead2;
 					}
 					else if (framesToMix == 0)
@@ -554,7 +671,7 @@ void Audio::ProcessAudio(F32* outputBuffer, U32 frameCount)
 			else
 			{
 				U64 requiredInputFrames = 0;
-				ma_resampler_get_expected_output_frame_count(&audio.resampler, frameCount, &requiredInputFrames);
+				ma_resampler_get_required_input_frame_count(&audio.resampler, frameCount, &requiredInputFrames);
 
 				if (requiredInputFrames > 8192) { requiredInputFrames = 8192; }
 
@@ -567,7 +684,7 @@ void Audio::ProcessAudio(F32* outputBuffer, U32 frameCount)
 					{
 						ma_data_source_seek_to_pcm_frame(audio.dataSource, 0);
 						U64 secondRead = 0;
-						ma_data_source_read_pcm_frames(audio.dataSource, tempResampleBuffer + (inputFramesRead * 2), requiredInputFrames - inputFramesRead, &secondRead);
+						ma_data_source_read_pcm_frames(audio.dataSource, tempResampleBuffer + (inputFramesRead * srcChannels), requiredInputFrames - inputFramesRead, &secondRead);
 						inputFramesRead += secondRead;
 					}
 					else if (inputFramesRead == 0)
@@ -583,11 +700,10 @@ void Audio::ProcessAudio(F32* outputBuffer, U32 frameCount)
 				framesToMix = outputFramesGenerated;
 			}
 
-			if (audio.channel != MasterChannel && channels[audio.channel].effects & *AudioEffectType::Reverb)
+			if (audio.reverbInitialized && audio.channel != MasterChannel && audio.channel < MaxChannels && (channels[audio.channel].effects & *AudioEffectType::Reverb))
 			{
-				verblib_process(&audio.reverb, tempBuffer, tempBuffer, frameCount);
+				verblib_process(&audio.reverb, tempBuffer, tempBuffer, static_cast<I32>(framesToMix));
 			}
-
 
 			if (audio.is3D)
 			{
@@ -598,10 +714,10 @@ void Audio::ProcessAudio(F32* outputBuffer, U32 frameCount)
 				ma_channel_converter_process_pcm_frames(&converter, spatializedBuffer, tempBuffer, framesToMix);
 			}
 
-			F32 volumeStep = 0.0f;
-			if (audio.currentVolume != audio.targetVolume)
+			F32 volumeStep = audio.volumeStepPerFrame;
+			if (audio.currentVolume == audio.targetVolume)
 			{
-				volumeStep = (audio.targetVolume - audio.currentVolume) / 4800.0f;
+				volumeStep = 0.0f;
 			}
 
 			F32* targetBuffer = (audio.channel == MasterChannel || audio.channel >= MaxChannels) ? outputBuffer : channels[audio.channel].mixBuffer;
@@ -612,11 +728,12 @@ void Audio::ProcessAudio(F32* outputBuffer, U32 frameCount)
 				{
 					audio.currentVolume += volumeStep;
 
-					if ((volumeStep > 0 && audio.currentVolume > audio.targetVolume) ||
-						(volumeStep < 0 && audio.currentVolume < audio.targetVolume))
+					if ((volumeStep > 0.0f && audio.currentVolume >= audio.targetVolume) ||
+						(volumeStep < 0.0f && audio.currentVolume <= audio.targetVolume))
 					{
 						audio.currentVolume = audio.targetVolume;
 						volumeStep = 0.0f;
+						audio.volumeStepPerFrame = 0.0f;
 					}
 				}
 
@@ -632,10 +749,6 @@ void Audio::ProcessAudio(F32* outputBuffer, U32 frameCount)
 			}
 		}
 	}
-
-	Memory::Free(&tempBuffer);
-	Memory::Free(&tempResampleBuffer);
-	Memory::Free(&spatializedBuffer);
 }
 
 void Audio::ProcessChannels(F32* outputBuffer, U32 frameCount)
@@ -647,10 +760,11 @@ void Audio::ProcessChannels(F32* outputBuffer, U32 frameCount)
 		Channel& channel = channels[c];
 		if (channel.active.load(std::memory_order_acquire))
 		{
+			const F32 effectiveTarget = channel.muted ? 0.0f : channel.targetVolume;
 			F32 volumeStep = 0.0f;
-			if (channel.currentVolume != channel.targetVolume)
+			if (channel.currentVolume != effectiveTarget)
 			{
-				volumeStep = (channel.targetVolume - channel.currentVolume) / 4800.0f;
+				volumeStep = (effectiveTarget - channel.currentVolume) / 1024.0f;
 			}
 
 			F32* mixBuf = channel.mixBuffer;
@@ -679,17 +793,17 @@ void Audio::ProcessChannels(F32* outputBuffer, U32 frameCount)
 				{
 					channel.currentVolume += volumeStep;
 
-					if ((volumeStep > 0 && channel.currentVolume > channel.targetVolume) ||
-						(volumeStep < 0 && channel.currentVolume < channel.targetVolume))
+					if ((volumeStep > 0 && channel.currentVolume > effectiveTarget) ||
+						(volumeStep < 0 && channel.currentVolume < effectiveTarget))
 					{
-						channel.currentVolume = channel.targetVolume;
+						channel.currentVolume = effectiveTarget;
 						volumeStep = 0.0f;
 					}
 				}
 
-				for (U32 c = 0; c < channelCount; ++c)
+				for (U32 ch = 0; ch < channelCount; ++ch)
 				{
-					outputBuffer[j * channelCount + c] += mixBuf[j * channelCount + c] * channel.currentVolume;
+					outputBuffer[j * channelCount + ch] += mixBuf[j * channelCount + ch] * channel.currentVolume;
 				}
 			}
 		}
@@ -724,7 +838,7 @@ void Audio::ProcessMaster(F32* outputBuffer, U32 frameCount)
 
 		for (U32 c = 0; c < channelCount; ++c)
 		{
-			F32 absSample = glm::abs(outputBuffer[j * channelCount + c]);
+			F32 absSample = Math::Abs(outputBuffer[j * channelCount + c]);
 
 			if (absSample > peak) { peak = absSample; }
 		}
@@ -756,14 +870,32 @@ PlaybackHandle Audio::Play(std::shared_ptr<AudioClip> clip, AudioClipConfig conf
 {
 	if (!clip) { return U32_MAX; }
 
+	F32 finalVolume = config.volume;
+	if (config.volumeVariance > 0.0f)
+	{
+		finalVolume += Random::FloatSigned() * config.volumeVariance;
+	}
+	finalVolume = Math::Clamp(finalVolume, 0.0f, 4.0f);
+
+	F32 finalPitch = config.pitch;
+	if (config.pitchVariance > 0.0f)
+	{
+		finalPitch += Random::FloatSigned() * config.pitchVariance;
+	}
+	finalPitch = Math::Clamp(finalPitch, 0.1f, 4.0f);
+
 	AudioCommand cmd{};
 	cmd.type = AudioCommandType::PlayClip;
 	cmd.clip = clip.get();
 	cmd.channel = config.channel;
-	cmd.volume = config.volume;
-	cmd.pitch = config.pitch;
+	cmd.volume = finalVolume;
+	cmd.pitch = finalPitch;
+	cmd.fadeSeconds = Math::Max(0.0f, config.fadeInSeconds);
 	cmd.loop = config.loop;
 	cmd.is3D = config.is3D;
+	cmd.minDistance = config.minDistance;
+	cmd.maxDistance = config.maxDistance;
+	cmd.rolloff = config.rolloff;
 	cmd.stream = clip->isStream;
 	cmd.handle = U32_MAX;
 
@@ -775,6 +907,7 @@ PlaybackHandle Audio::Play(std::shared_ptr<AudioClip> clip, AudioClipConfig conf
 		bool expected = false;
 		if (audioInstances[i].inUse.compare_exchange_strong(expected, true, std::memory_order_acquire))
 		{
+			audioInstances[i].clipRef = Move(clip);
 			cmd.handle = i;
 			break;
 		}
@@ -787,25 +920,52 @@ PlaybackHandle Audio::Play(std::shared_ptr<AudioClip> clip, AudioClipConfig conf
 	return cmd.handle;
 }
 
-void Audio::Stop(PlaybackHandle handle)
+void Audio::Stop(PlaybackHandle handle, F32 fadeOutSeconds)
 {
 	if (!ValidPlaybackHandle(handle)) { return; }
 
 	AudioCommand cmd{};
 	cmd.type = AudioCommandType::StopClip;
 	cmd.handle = handle;
+	cmd.fadeSeconds = Math::Max(0.0f, fadeOutSeconds);
 
 	commandQueue.Push(cmd);
 }
 
-void Audio::SetClipVolume(PlaybackHandle handle, F32 volume)
+void Audio::Pause(PlaybackHandle handle)
+{
+	if (!ValidPlaybackHandle(handle)) { return; }
+	AudioCommand cmd{};
+	cmd.type = AudioCommandType::PauseClip;
+	cmd.handle = handle;
+	commandQueue.Push(cmd);
+}
+
+void Audio::Resume(PlaybackHandle handle)
+{
+	if (!ValidPlaybackHandle(handle)) { return; }
+	AudioCommand cmd{};
+	cmd.type = AudioCommandType::ResumeClip;
+	cmd.handle = handle;
+	commandQueue.Push(cmd);
+}
+
+bool Audio::IsPlaying(PlaybackHandle handle)
+{
+	if (!ValidPlaybackHandle(handle)) { return false; }
+	const AudioInstance& inst = audioInstances[handle];
+	return inst.active.load(std::memory_order_acquire) && !inst.isStopping;
+}
+
+void Audio::SetClipVolume(PlaybackHandle handle, F32 volume, F32 fadeSeconds)
 {
 	if (!ValidPlaybackHandle(handle)) { return; }
 
 	AudioCommand cmd{};
 	cmd.type = AudioCommandType::SetClipVolume;
 	cmd.handle = handle;
-	cmd.volume = glm::clamp(volume, 0.0f, 1.0f);
+	cmd.volume = Math::Clamp(volume, 0.0f, 4.0f);
+	cmd.fadeSeconds = Math::Max(0.0f, fadeSeconds);
 
 	commandQueue.Push(cmd);
 }
@@ -817,33 +977,147 @@ void Audio::SetClipPitch(PlaybackHandle handle, F32 pitch)
 	AudioCommand cmd{};
 	cmd.type = AudioCommandType::SetClipPitch;
 	cmd.handle = handle;
-	cmd.pitch = glm::clamp(pitch, 0.0f, 1.0f);
+	cmd.pitch = Math::Clamp(pitch, 0.1f, 4.0f);
 
 	commandQueue.Push(cmd);
+}
+
+PlaybackHandle Audio::PlayMusic(std::shared_ptr<AudioClip> clip, F32 fadeSeconds, F32 volume)
+{
+	if (!clip) { return U32_MAX; }
+
+	// If the exact same track is already playing, just smoothly adjust its volume
+	if (activeMusicHandle != U32_MAX && activeMusicClip == clip.get() && IsPlaying(activeMusicHandle))
+	{
+		SetClipVolume(activeMusicHandle, volume, fadeSeconds);
+		return activeMusicHandle;
+	}
+
+	if (activeMusicHandle != U32_MAX)
+	{
+		Stop(activeMusicHandle, fadeSeconds);
+	}
+
+	AudioClipConfig cfg{};
+	cfg.channel = musicChannel;
+	cfg.volume = volume;
+	cfg.fadeInSeconds = fadeSeconds;
+	cfg.loop = true;
+	cfg.is3D = false;
+
+	AudioClip* rawPtr = clip.get();
+	PlaybackHandle h = Play(Move(clip), cfg);
+	if (h != U32_MAX)
+	{
+		activeMusicHandle = h;
+		activeMusicClip = rawPtr;
+	}
+	return h;
+}
+
+void Audio::StopMusic(F32 fadeSeconds)
+{
+	if (activeMusicHandle != U32_MAX)
+	{
+		Stop(activeMusicHandle, fadeSeconds);
+		activeMusicHandle = U32_MAX;
+		activeMusicClip = nullptr;
+	}
+}
+
+PlaybackHandle Audio::ActiveMusicHandle() { return activeMusicHandle; }
+ChannelHandle Audio::MusicChannel() { return musicChannel; }
+ChannelHandle Audio::SFXChannel() { return sfxChannel; }
+ChannelHandle Audio::AmbientChannel() { return ambientChannel; }
+ChannelHandle Audio::UIChannel() { return uiChannel; }
+
+void Audio::SetMasterVolume(F32 volume)
+{
+	AudioCommand cmd{};
+	cmd.type = AudioCommandType::SetChannelVolume;
+	cmd.channel = MasterChannel;
+	cmd.volume = Math::Clamp(volume, 0.0f, 2.0f);
+	commandQueue.Push(cmd);
+}
+
+F32 Audio::GetMasterVolume()
+{
+	return targetMasterVolume;
 }
 
 void Audio::SetChannelVolume(ChannelHandle channel, F32 volume)
 {
-	if (!ValidChannelHandle(channel)) { return; }
+	if (channel != MasterChannel && !ValidChannelHandle(channel)) { return; }
 
 	AudioCommand cmd{};
 	cmd.type = AudioCommandType::SetChannelVolume;
 	cmd.channel = channel;
-	cmd.volume = glm::clamp(volume, 0.0f, 1.0f);
+	cmd.volume = Math::Clamp(volume, 0.0f, 2.0f);
 
 	commandQueue.Push(cmd);
 }
 
-void Audio::SetChannelPitch(ChannelHandle channel, F32 pitch)
+F32 Audio::GetChannelVolume(ChannelHandle channel)
+{
+	if (channel == MasterChannel) { return targetMasterVolume; }
+	if (!ValidChannelHandle(channel)) { return 1.0f; }
+	return channels[channel].targetVolume;
+}
+
+void Audio::SetChannelMuted(ChannelHandle channel, bool muted)
 {
 	if (!ValidChannelHandle(channel)) { return; }
-
 	AudioCommand cmd{};
-	cmd.type = AudioCommandType::SetChannelVolume;
+	cmd.type = AudioCommandType::SetChannelMute;
 	cmd.channel = channel;
-	cmd.pitch = glm::clamp(pitch, 0.0f, 1.0f);
-
+	cmd.flag = muted;
 	commandQueue.Push(cmd);
+}
+
+bool Audio::IsChannelMuted(ChannelHandle channel)
+{
+	if (!ValidChannelHandle(channel)) { return false; }
+	return channels[channel].muted;
+}
+
+void Audio::PauseChannel(ChannelHandle channel)
+{
+	if (!ValidChannelHandle(channel)) { return; }
+	AudioCommand cmd{};
+	cmd.type = AudioCommandType::SetChannelPause;
+	cmd.channel = channel;
+	cmd.flag = true;
+	commandQueue.Push(cmd);
+}
+
+void Audio::ResumeChannel(ChannelHandle channel)
+{
+	if (!ValidChannelHandle(channel)) { return; }
+	AudioCommand cmd{};
+	cmd.type = AudioCommandType::SetChannelPause;
+	cmd.channel = channel;
+	cmd.flag = false;
+	commandQueue.Push(cmd);
+}
+
+void Audio::StopChannel(ChannelHandle channel, F32 fadeOutSeconds)
+{
+	if (!ValidChannelHandle(channel)) { return; }
+	AudioCommand cmd{};
+	cmd.type = AudioCommandType::StopChannel;
+	cmd.channel = channel;
+	cmd.fadeSeconds = Math::Max(0.0f, fadeOutSeconds);
+	commandQueue.Push(cmd);
+}
+
+void Audio::StopAll(F32 fadeOutSeconds)
+{
+	AudioCommand cmd{};
+	cmd.type = AudioCommandType::StopAll;
+	cmd.fadeSeconds = Math::Max(0.0f, fadeOutSeconds);
+	commandQueue.Push(cmd);
+	activeMusicHandle = U32_MAX;
+	activeMusicClip = nullptr;
 }
 
 void Audio::AddChannelEffect(ChannelHandle channel, EffectConfig config)
@@ -882,7 +1156,7 @@ void Audio::UpdateChannelEffect(ChannelHandle channel, EffectConfig config)
 	commandQueue.Push(cmd);
 }
 
-void Audio::SetListener(const glm::vec3& position, const glm::vec3& forward, const glm::vec3& up)
+void Audio::SetListener(const Vector3& position, const Vector3& forward, const Vector3& up)
 {
 	AudioCommand cmd{};
 	cmd.type = AudioCommandType::SetListenerTransform;
@@ -893,7 +1167,7 @@ void Audio::SetListener(const glm::vec3& position, const glm::vec3& forward, con
 	commandQueue.Push(cmd);
 }
 
-void Audio::SetClipPosition(PlaybackHandle handle, const glm::vec3& position, const glm::vec3& velocity)
+void Audio::SetClipPosition(PlaybackHandle handle, const Vector3& position, const Vector3& velocity)
 {
 	if (!ValidPlaybackHandle(handle)) { return; }
 
@@ -908,8 +1182,7 @@ void Audio::SetClipPosition(PlaybackHandle handle, const glm::vec3& position, co
 
 ChannelHandle Audio::CreateChannel(const String& name)
 {
-	auto it = channelRegistry.find(name);
-	if (it != channelRegistry.end()) { return it->second; }
+	if (ChannelHandle* existing = channelRegistry.Get(name)) { return *existing; }
 
 	U32 index = U32_MAX;
 	for (U32 i = 0; i < MaxChannels; ++i)
@@ -959,10 +1232,9 @@ ChannelHandle Audio::CreateChannel(const String& name)
 
 ChannelHandle Audio::GetChannel(const String& name)
 {
-	auto it = channelRegistry.find(name);
-	if (it != channelRegistry.end())
+	if (ChannelHandle* existing = channelRegistry.Get(name))
 	{
-		return it->second;
+		return *existing;
 	}
 	return MasterChannel;
 }
@@ -981,8 +1253,6 @@ void Audio::CleanupAudioInstance(AudioInstance& audio)
 		audio.dataSource = nullptr;
 	}
 
-	
-
 	ma_resampler_uninit(&audio.resampler, &callbacks);
 
 	if (audio.is3D)
@@ -991,7 +1261,8 @@ void Audio::CleanupAudioInstance(AudioInstance& audio)
 		audio.is3D = false;
 	}
 
-	audio.inUse.store(false, std::memory_order_release);
+	audio.reverbInitialized = false;
+	audio.pendingRelease.store(true, std::memory_order_release);
 }
 
 void Audio::ChangeDevice(const U32& inputDeviceId, const U32& outputDeviceId)
@@ -1001,11 +1272,10 @@ void Audio::ChangeDevice(const U32& inputDeviceId, const U32& outputDeviceId)
 	deviceConfig.capture.pDeviceID = inputDeviceId == U32_MAX ? nullptr : &inputDevices[inputDeviceId].id;
 	deviceConfig.playback.pDeviceID = outputDeviceId == U32_MAX ? nullptr : &outputDevices[outputDeviceId].id;
 
-	ma_device_init(&context, &deviceConfig, &device);
-
 	if (ma_device_init(&context, &deviceConfig, &device) != MA_SUCCESS)
 	{
 		Logger::Fatal("Failed To Reinitialize Audio Hardware Device!");
+		return;
 	}
 
 	if (ma_device_start(&device) != MA_SUCCESS)

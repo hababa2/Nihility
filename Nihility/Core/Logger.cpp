@@ -47,10 +47,5 @@ void Logger::Log(const String& msg)
 	std::lock_guard<SpinLock> guard(lock);
 
 	UL32 written;
-	WriteConsoleA(hConsole, msg.c_str(), (UL32)msg.size(), &written, NULL);
-
-	//if (bufferOffset + msg.size() > SectorSize) { Flush(); }
-	//
-	//memcpy(buffer + bufferOffset, msg.c_str(), msg.size());
-	//bufferOffset += msg.size();
+	WriteConsoleA(hConsole, msg.CStr(), (UL32)msg.Size(), &written, NULL);
 }

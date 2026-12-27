@@ -7,8 +7,8 @@
 
 void RenderTarget::Create(U32 width, U32 height, VkFormat format, Sampler sampler, bool storage, bool ignoreAspect)
 {
-	static U32 id = 0;
-	Path targetName = "Render_Target_" + std::to_string(id++);
+	static U32 targetCounter = 0;
+	String targetName(FORMAT, "Render_Target_", targetCounter++);
 
 	this->width = width;
 	this->height = height;
@@ -32,8 +32,13 @@ void RenderTarget::Create(U32 width, U32 height, VkFormat format, Sampler sample
 	allocInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
 	allocInfo.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
-	vmaCreateImage(Renderer::vmaAllocator, &imageInfo, &allocInfo, &image, &allocation, nullptr);
-	Renderer::NameAllocation(allocation, "RenderTarget");
+	VkResult imgRes = vmaCreateImage(Renderer::vmaAllocator, &imageInfo, &allocInfo, &image, &allocation, nullptr);
+	if (imgRes != VK_SUCCESS)
+	{
+		Logger::Fatal("RenderTarget::Create: vmaCreateImage failed (", width, "x", height, "): ", ResultString(imgRes));
+		return;
+	}
+	Renderer::NameAllocation(allocation, targetName);
 
 	VkImageViewCreateInfo viewInfo{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
 	viewInfo.image = image;
@@ -45,7 +50,7 @@ void RenderTarget::Create(U32 width, U32 height, VkFormat format, Sampler sample
 	viewInfo.subresourceRange.baseArrayLayer = 0;
 	viewInfo.subresourceRange.layerCount = 1;
 
-	vkCreateImageView(Renderer::device, &viewInfo, nullptr, &imageView);
+	VkValidateF(vkCreateImageView(Renderer::device, &viewInfo, Renderer::allocationCallbacks, &imageView));
 
 	if (sampler.vkSampler)
 	{
@@ -74,21 +79,9 @@ void RenderTarget::Create(U32 width, U32 height, VkFormat format, Sampler sample
 		vkCreateSampler(Renderer::device, &samplerInfo, Renderer::allocationCallbacks, &vkSampler);
 	}
 
-	VkDescriptorImageInfo descriptorImageInfo{};
-	descriptorImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	descriptorImageInfo.imageView = imageView;
-	descriptorImageInfo.sampler = vkSampler;
+	this->id = Renderer::AllocateBindlessSlot();
 
-	this->id = Resources::GetResourceId(targetName);
-	VkWriteDescriptorSet descriptorWrite{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-	descriptorWrite.dstSet = Renderer::globalBindlessSet;
-	descriptorWrite.dstBinding = 0;
-	descriptorWrite.dstArrayElement = this->id;
-	descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	descriptorWrite.descriptorCount = 1;
-	descriptorWrite.pImageInfo = &descriptorImageInfo;
-
-	vkUpdateDescriptorSets(Renderer::device, 1, &descriptorWrite, 0, nullptr);
+	Renderer::UpdateBindlessSlot(this->id, imageView, vkSampler);
 }
 
 void RenderTarget::Recreate(U32 width, U32 height, VkFormat format, Sampler sampler, bool storage, bool ignoreAspect)
@@ -98,8 +91,17 @@ void RenderTarget::Recreate(U32 width, U32 height, VkFormat format, Sampler samp
 	this->storage = storage;
 	this->ignoreAspect = ignoreAspect;
 
-	vkDestroyImageView(Renderer::device, imageView, Renderer::allocationCallbacks);
-	vmaDestroyImage(Renderer::vmaAllocator, image, allocation);
+	if (imageView != VK_NULL_HANDLE)
+	{
+		vkDestroyImageView(Renderer::device, imageView, Renderer::allocationCallbacks);
+		imageView = VK_NULL_HANDLE;
+	}
+	if (image != VK_NULL_HANDLE)
+	{
+		vmaDestroyImage(Renderer::vmaAllocator, image, allocation);
+		image = VK_NULL_HANDLE;
+		allocation = VK_NULL_HANDLE;
+	}
 
 	VkImageCreateInfo imageInfo{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -118,7 +120,12 @@ void RenderTarget::Recreate(U32 width, U32 height, VkFormat format, Sampler samp
 	allocInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
 	allocInfo.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
-	vmaCreateImage(Renderer::vmaAllocator, &imageInfo, &allocInfo, &image, &allocation, nullptr);
+	VkResult imgRes = vmaCreateImage(Renderer::vmaAllocator, &imageInfo, &allocInfo, &image, &allocation, nullptr);
+	if (imgRes != VK_SUCCESS)
+	{
+		Logger::Fatal("RenderTarget::Recreate: vmaCreateImage failed (", width, "x", height, "): ", ResultString(imgRes));
+		return;
+	}
 	Renderer::NameAllocation(allocation, "RenderTarget");
 
 	VkImageViewCreateInfo viewInfo{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
@@ -131,7 +138,7 @@ void RenderTarget::Recreate(U32 width, U32 height, VkFormat format, Sampler samp
 	viewInfo.subresourceRange.baseArrayLayer = 0;
 	viewInfo.subresourceRange.layerCount = 1;
 
-	vkCreateImageView(Renderer::device, &viewInfo, nullptr, &imageView);
+	VkValidateF(vkCreateImageView(Renderer::device, &viewInfo, Renderer::allocationCallbacks, &imageView));
 
 	if (sampler.vkSampler)
 	{
@@ -139,31 +146,35 @@ void RenderTarget::Recreate(U32 width, U32 height, VkFormat format, Sampler samp
 		externalSampler = true;
 	}
 
-	VkDescriptorImageInfo descriptorImageInfo{};
-	descriptorImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	descriptorImageInfo.imageView = imageView;
-	descriptorImageInfo.sampler = vkSampler;
-
-	VkWriteDescriptorSet descriptorWrite{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-	descriptorWrite.dstSet = Renderer::globalBindlessSet;
-	descriptorWrite.dstBinding = 0;
-	descriptorWrite.dstArrayElement = id;
-	descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	descriptorWrite.descriptorCount = 1;
-	descriptorWrite.pImageInfo = &descriptorImageInfo;
-
-	vkUpdateDescriptorSets(Renderer::device, 1, &descriptorWrite, 0, nullptr);
+	Renderer::UpdateBindlessSlot(id, imageView, vkSampler);
 }
 
 void RenderTarget::Destroy()
 {
-	if (!externalSampler)
+	if (id != Renderer::InvalidBindlessIndex)
+	{
+		Renderer::FreeBindlessSlot(id);
+		id = Renderer::InvalidBindlessIndex;
+	}
+
+	if (!externalSampler && vkSampler != VK_NULL_HANDLE)
 	{
 		vkDestroySampler(Renderer::device, vkSampler, Renderer::allocationCallbacks);
+		vkSampler = VK_NULL_HANDLE;
 	}
-	vkDestroyImageView(Renderer::device, imageView, Renderer::allocationCallbacks);
 
-	vmaDestroyImage(Renderer::vmaAllocator, image, allocation);
+	if (imageView != VK_NULL_HANDLE)
+	{
+		vkDestroyImageView(Renderer::device, imageView, Renderer::allocationCallbacks);
+		imageView = VK_NULL_HANDLE;
+	}
+
+	if (image != VK_NULL_HANDLE)
+	{
+		vmaDestroyImage(Renderer::vmaAllocator, image, allocation);
+		image = VK_NULL_HANDLE;
+		allocation = VK_NULL_HANDLE;
+	}
 }
 
 void RenderTarget::TransitionToStorage(VkCommandBuffer_T* commandBuffer) const
@@ -180,11 +191,13 @@ void RenderTarget::TransitionToSampled(VkCommandBuffer_T* commandBuffer) const
 	Renderer::TransitionImageLayout(commandBuffer, image,
 		VK_IMAGE_LAYOUT_GENERAL,
 		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
-		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+		VK_ACCESS_2_SHADER_READ_BIT);
 }
 
-void RenderTarget::StartRender(VkCommandBuffer_T* commandBuffer) const
+void RenderTarget::StartRender(VkCommandBuffer_T* commandBuffer, Vector4 clearColor) const
 {
 	static constexpr F32 targetAspectRatio = 16.0f / 9.0f;
 
@@ -199,13 +212,13 @@ void RenderTarget::StartRender(VkCommandBuffer_T* commandBuffer) const
 		F32 currentAspectRatio = (F32)width / (F32)height;
 		if (currentAspectRatio > targetAspectRatio)
 		{
-			viewWidth = (F32)height * targetAspectRatio;
-			offsetX = (width - viewWidth) * 0.5f;
+			viewWidth = Math::Max(1.0f, Math::FloorF((F32)height * targetAspectRatio));
+			offsetX = Math::FloorF(((F32)width - viewWidth) * 0.5f);
 		}
 		else
 		{
-			viewHeight = (F32)width / targetAspectRatio;
-			offsetY = (height - viewHeight) * 0.5f;
+			viewHeight = Math::Max(1.0f, Math::FloorF((F32)width / targetAspectRatio));
+			offsetY = Math::FloorF(((F32)height - viewHeight) * 0.5f);
 		}
 	}
 
@@ -225,7 +238,8 @@ void RenderTarget::StartRender(VkCommandBuffer_T* commandBuffer) const
 
 	Renderer::TransitionImageLayout(commandBuffer, image,
 		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 
 	VkRenderingAttachmentInfo viewportAttachment{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
@@ -233,7 +247,7 @@ void RenderTarget::StartRender(VkCommandBuffer_T* commandBuffer) const
 	viewportAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	viewportAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	viewportAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-	viewportAttachment.clearValue = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+	viewportAttachment.clearValue = { { clearColor.x, clearColor.y, clearColor.z, clearColor.w } };
 
 	VkRenderingInfo renderingInfo{ VK_STRUCTURE_TYPE_RENDERING_INFO };
 	renderingInfo.renderArea = { { 0, 0 },{ width, height } };
@@ -252,7 +266,100 @@ void RenderTarget::EndRender(VkCommandBuffer_T* commandBuffer) const
 	Renderer::TransitionImageLayout(commandBuffer, image,
 		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+		VK_ACCESS_2_SHADER_READ_BIT | (storage ? VK_ACCESS_2_SHADER_WRITE_BIT : 0));
+}
+
+void RenderTarget::StartRenderMRT(VkCommandBuffer_T* commandBuffer, const RenderTarget& albedo, const RenderTarget& normal)
+{
+	static constexpr F32 targetAspectRatio = 16.0f / 9.0f;
+
+	F32 viewWidth = (F32)albedo.width;
+	F32 viewHeight = (F32)albedo.height;
+	F32 offsetX = 0.0f;
+	F32 offsetY = 0.0f;
+
+	if (!albedo.ignoreAspect)
+	{
+		F32 currentAspectRatio = (F32)albedo.width / (F32)albedo.height;
+		if (currentAspectRatio > targetAspectRatio)
+		{
+			viewWidth = Math::Max(1.0f, Math::FloorF((F32)albedo.height * targetAspectRatio));
+			offsetX = Math::FloorF(((F32)albedo.width - viewWidth) * 0.5f);
+		}
+		else
+		{
+			viewHeight = Math::Max(1.0f, Math::FloorF((F32)albedo.width / targetAspectRatio));
+			offsetY = Math::FloorF(((F32)albedo.height - viewHeight) * 0.5f);
+		}
+	}
+
+	VkViewport viewport{};
+	viewport.x = offsetX;
+	viewport.y = offsetY;
+	viewport.width = viewWidth;
+	viewport.height = viewHeight;
+	viewport.minDepth = 0.0f;
+	viewport.maxDepth = 1.0f;
+	vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+
+	VkRect2D scissor{};
+	scissor.offset = { (I32)offsetX, (I32)offsetY };
+	scissor.extent = { (U32)viewWidth, (U32)viewHeight };
+	vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+
+	Renderer::TransitionImageLayout(commandBuffer, albedo.image,
+		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+	Renderer::TransitionImageLayout(commandBuffer, normal.image,
+		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+	VkRenderingAttachmentInfo attachments[2]{};
+	attachments[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+	attachments[0].imageView = albedo.imageView;
+	attachments[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+	attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	attachments[0].clearValue = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+
+	attachments[1].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+	attachments[1].imageView = normal.imageView;
+	attachments[1].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+	attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	attachments[1].clearValue = { { 0.5f, 0.5f, 1.0f, 1.0f } };
+
+	VkRenderingInfo renderingInfo{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+	renderingInfo.renderArea = { { 0, 0 }, { albedo.width, albedo.height } };
+	renderingInfo.layerCount = 1;
+	renderingInfo.colorAttachmentCount = 2;
+	renderingInfo.pColorAttachments = attachments;
+	renderingInfo.flags = 0;
+
+	vkCmdBeginRendering(commandBuffer, &renderingInfo);
+}
+
+void RenderTarget::EndRenderMRT(VkCommandBuffer_T* commandBuffer, const RenderTarget& albedo, const RenderTarget& normal)
+{
+	vkCmdEndRendering(commandBuffer);
+
+	Renderer::TransitionImageLayout(commandBuffer, albedo.image,
+		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, albedo.storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+		VK_ACCESS_2_SHADER_READ_BIT | (albedo.storage ? VK_ACCESS_2_SHADER_WRITE_BIT : 0));
+
+	Renderer::TransitionImageLayout(commandBuffer, normal.image,
+		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, normal.storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+		VK_ACCESS_2_SHADER_READ_BIT | (normal.storage ? VK_ACCESS_2_SHADER_WRITE_BIT : 0));
 }
 
 U32 RenderTarget::Width() const

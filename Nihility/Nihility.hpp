@@ -2,47 +2,54 @@
 
 #include "Defines.hpp"
 #include "Core/Containers.hpp"
-#include "Core/Function.hpp"
+#include "Core/Profiler.hpp"
 
 #include "enkiTS/TaskScheduler.h"
 
-struct NH_API GameInfo
+struct VkCommandBuffer_T;
+
+struct EngineEditorHooks
 {
-	WStringView applicationName;
-	U32 versionNumber;
-	Function<void()> InitializeGame;
-	Function<void()> ShutdownGame;
-	Function<void()> RunGame;
+	void (*onInitialize)() = nullptr;
+	void (*onShutdown)() = nullptr;
+	void (*onProcessPendingTransition)() = nullptr;
+	void (*onUpdate)() = nullptr;
+	void (*onProjectOpened)() = nullptr;
+	void (*onProjectClosed)() = nullptr;
+	void (*onAssetImported)() = nullptr;
+	void (*onRenderViewportOverlay)(VkCommandBuffer_T* cmd) = nullptr;
+	bool (*getViewportSize)(Vector2& outSize) = nullptr;
+	bool (*getViewportRect)(Vector2& outPos, Vector2& outSize) = nullptr;
+};
 
-	GameInfo() = default;
-
-	GameInfo(GameInfo&& other) noexcept : applicationName(std::move(other.applicationName)), InitializeGame(std::move(other.InitializeGame)), ShutdownGame(std::move(other.ShutdownGame)), RunGame(std::move(other.RunGame)) {}
-
-	GameInfo& operator=(GameInfo&& other) noexcept
-	{
-		applicationName = std::move(other.applicationName);
-		InitializeGame = std::move(other.InitializeGame);
-		ShutdownGame = std::move(other.ShutdownGame);
-		RunGame = std::move(other.RunGame);
-
-		return *this;
-	}
+struct EngineLaunchConfig
+{
+	WString applicationName = L"Nihility";
+	U32 versionNumber = MakeVersionNumber(0, 1, 0);
+	Path startupProjectPath;
+	Path engineRootOverride;
+	bool editorMode = false;
+	EngineEditorHooks editorHooks{};
 };
 
 class NH_API Nihility
 {
 public:
-	static void Initialize(GameInfo& gameInfo);
+	static int Run(const EngineLaunchConfig& launchConfig);
+	static bool IsEditorMode();
+	static const EngineEditorHooks& EditorHooks();
 
-	static enki::TaskScheduler scheduler; //TODO: Move somewhere else, maybe Platform/Mulithreading
+	static enki::TaskScheduler scheduler;
 
 private:
 	static void Shutdown();
 
-	static GameInfo info;
+	static EngineLaunchConfig config;
 
 	friend class Renderer;
 	friend class FileIO;
+	friend class ProjectManager;
+	friend class Resources;
 
 	STATIC_CLASS(Nihility);
 };

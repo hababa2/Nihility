@@ -1,0 +1,36 @@
+// Example HUD & Pause Menu written in Nihility UI (.nhui)
+// Load in C++ via: UIDocument hud = UILayout::Load("engine://ui/example_hud.nhui");
+
+@use "theme.nhui"
+
+panel #hudRoot | fill viewport | bg transparent | ghost
+
+    // Top-left Health & Stamina Bars
+    column #statusPanel | at 18px 18px | width 240px | fit | gap 6 | pad 10 | use Card
+        text #playerName "Hero" | size 100pw 18px | font 14px $textPrimary | ghost
+        panel | size 100pw 14px | bg #181a20 | border 1 $border | radius 4 | clip
+            panel #hpFill | size 100pw 100ph | bg #c93b42 | radius 3 | ghost
+        panel | size 100pw 10px | bg #181a20 | border 1 $border | radius 3 | clip
+            panel #staminaFill | size 80pw 100ph | bg #3c9e64 | radius 2 | ghost
+
+    // Top-right Score Counter
+    panel #scoreBadge | anchor top-right | at -178px 18px | size 160px 36px | use Card | ghost
+        text #scoreText "Score: 0" | fill | font 15px $textPrimary center vcenter | ghost
+
+    // Centered Pause Menu (hidden by default; toggle with hud.SetHidden("pauseMenu", false))
+    panel #pauseMenu | fill viewport | bg #00000099 | hidden
+        TitledCard("Paused", 340px, $accent) | anchor center | at -170px -160px
+            tabs #pauseTabs | size 100pw 220px | tabHeight 28px | accent $accent
+                tab "Resume"
+                    column | fill | gap 8 | pad 10
+                        ActionButton("Continue", HUD_Resume, $success)
+                        ActionButton("Restart Level", HUD_Restart, $surfaceAlt)
+                        ActionButton("Quit to Menu", HUD_Quit, $danger)
+                tab "Settings"
+                    column | fill | gap 8 | pad 10
+                        section "Audio" | accent $accent | auto
+                            text "Master Volume" | size 100pw 16px | font 11px $textMuted | ghost
+                            slider #masterVol | size 100pw 14px | range 0..1 = 0.8 | onChange -> HUD_VolumeChanged
+                            checkbox #muteToggle "Mute Audio" | onToggle -> HUD_MuteToggled
+                        input #playerTag "Hero" | size 100pw 28px | hint "Enter name..." | onSubmit -> HUD_NameChanged
+

@@ -6,13 +6,13 @@
 #include "Core/Function.hpp"
 #include "Components/Registry.hpp"
 #include "Components/Components.hpp"
+#include "Physics/Tileset.hpp"
 #include "Rendering/Buffer.hpp"
 #include "Rendering/Shader.hpp"
 
 #include <mutex>
 
 static constexpr U32 ChunkSize = 32;
-static constexpr F32 TileSize = 32.0f;
 
 enum class TileLayer
 {
@@ -38,16 +38,31 @@ enum class CollisionType : U32
 	Count
 };
 
+static constexpr U16 LegacySingleTextureTile = 0xFFFF;
+static constexpr U16 InvalidTerrainId = 0xFFFF;
+
 struct Tile
 {
 	U32 data = U32_MAX;
+	U16 tileIndex = LegacySingleTextureTile;
+	U16 terrainId = InvalidTerrainId;
+
+	bool IsEmpty() const { return data == U32_MAX; }
+	bool IsTilesetTile() const { return data != U32_MAX && tileIndex != LegacySingleTextureTile; }
+	bool HasTerrain() const { return IsTilesetTile() && terrainId != InvalidTerrainId; }
+
+	bool operator==(const Tile& other) const
+	{
+		return data == other.data && tileIndex == other.tileIndex && terrainId == other.terrainId;
+	}
+	bool operator!=(const Tile& other) const { return !(*this == other); }
 };
 
 struct NH_API TilemapChunk
 {
 	TilemapChunk();
 
-	glm::ivec2 gridPosition{ 0, 0 };
+	Vector2Int gridPosition{ 0, 0 };
 
 	Array<Array<Tile, ChunkSize * ChunkSize>, (U32)TileLayer::Count> layers{};
 
@@ -60,15 +75,16 @@ struct NH_API TilemapChunk
 
 struct TileVertex
 {
-	glm::vec3 position;
-	glm::vec2 uv;
-	glm::vec4 color;
-	U32 textureId;
+	Vector3 position;
+	Vector2 uv;
+	Vector4 color;
+	AssetId textureId{ InvalidAssetId };
+	AssetId normalTextureId{ InvalidAssetId };
 };
 
 struct DebugVertex
 {
-	glm::vec3 position;
+	Vector3 position;
 	U32 typeData;
 };
 
@@ -103,13 +119,24 @@ struct VkCommandBuffer_T;
 class NH_API Tilemap
 {
 public:
+	static F32 UnitSize();
+	static void SetUnitSize(F32 pixelsPerUnit);
+
 	static U32 GetTileCollision(I32 x, I32 y);
 	static Entity GetOrCreateChunk(I32 chunkX, I32 chunkY);
 	static Entity GetChunk(I32 chunkX, I32 chunkY);
 	static Tile& GetTileAtGlobal(I32 gridX, I32 gridY, U32 layer, bool write = false);
 
-	static bool SweepX(Transform2D& transform, const ColliderAABB& aabb, glm::vec2& velocity);
-	static bool SweepY(Transform2D& transform, const ColliderAABB& aabb, glm::vec2& velocity);
+	static void SetTile(I32 gridX, I32 gridY, U32 layer, const Tile& tile);
+	static void PaintTerrain(I32 gridX, I32 gridY, U32 layer, AssetId tilesetId, U16 terrainId);
+	static void EraseTile(I32 gridX, I32 gridY, U32 layer);
+	static void RefreshAutotileAt(I32 gridX, I32 gridY, U32 layer);
+	static void RefreshAutotileRegion(I32 centerX, I32 centerY, U32 layer, I32 radius = 1);
+	static void RefreshAllAutotiles();
+	static void MarkAllChunksDirty();
+
+	static bool SweepX(Transform2D& transform, const ColliderAABB& aabb, Vector2& velocity, F32 dt = -1.0f, U32* outHitType = nullptr);
+	static bool SweepY(Transform2D& transform, const ColliderAABB& aabb, Vector2& velocity, F32 dt = -1.0f, bool ignoreOneWay = false, U32* outHitType = nullptr);
 
 	static Vector<String> CreateManifest(U32& bufferSize);
 	static void Save(const String& filepath);
@@ -117,6 +144,10 @@ public:
 	static void Load(const String& filepath);
 
 	static void Unload();
+	static void UnloadImmediate();
+
+	static void SetShowCollision(bool show);
+	static bool ShowCollision();
 
 private:
 	static bool Initialize();
@@ -124,23 +155,22 @@ private:
 	static void Update();
 
 	static void RenderTilemaps(VkCommandBuffer_T* cmd);
+	static void RenderCollisionDebug(VkCommandBuffer_T* cmd);
 	static void CreateCollisionMask(VkCommandBuffer_T* cmd);
 
 	static void EnsureRenderDataExists(U32 entityId, U32 requiredVertices, U32 requiredIndices, U32 debugVertices, U32 debugIndices);
 
 	static Shader tilemapShader;
 	static Shader collisionMaskShader;
-#ifdef NH_DEBUG
 	static Shader debugShader;
 	static bool showCollision;
-#endif
+	static F32 unitSizePx;
 
 	static std::mutex taskMutex;
 	static Vector<Function<void()>> mainThreadTasks;
 
 	static Hashmap<U64, Entity> chunkMap;
 
-	friend class Editor;
 	friend class Nihility;
 	friend class Renderer;
 

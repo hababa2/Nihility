@@ -24,27 +24,39 @@ VertexOutput vertexMain(uint vertexID : SV_VertexID)
 [shader("fragment")]
 float4 fragmentMain(VertexOutput input) : SV_Target
 {
-    float2 pixelCoord = input.position.xy - pc.offset;
-    float2 worldPos = (pixelCoord * pc.camZoom * pc.scale) + pc.camPos;
-
-    float2 halfThickness = pc.camZoom * pc.scale * 0.5;
+    float2 pixelCoord = (input.position.xy - float2(0.5, 0.5)) - pc.offset;
+    float2 worldPerPixel = pc.camZoom * pc.scale;
+    float2 worldPos = (pixelCoord * worldPerPixel) + pc.camPos;
 
     float chunkSize = pc.tileSize * pc.chunkMult;
+    float2 pixelsPerTile = pc.tileSize / max(worldPerPixel, float2(1e-5, 1e-5));
+    float2 pixelsPerChunk = chunkSize / max(worldPerPixel, float2(1e-5, 1e-5));
 
-    float2 chunkLocal = fmod(abs(worldPos), chunkSize);
-    float2 chunkDist = min(chunkLocal, chunkSize - chunkLocal);
+    float2 tileDistPx = abs(frac(worldPos / pc.tileSize + 0.5) - 0.5) * pixelsPerTile;
+    float2 chunkDistPx = abs(frac(worldPos / chunkSize + 0.5) - 0.5) * pixelsPerChunk;
 
-    float2 tileLocal = fmod(abs(worldPos), pc.tileSize);
-    float2 tileDist = min(tileLocal, pc.tileSize - tileLocal);
+    float minTileDistPx = min(tileDistPx.x, tileDistPx.y);
+    float minChunkDistPx = min(chunkDistPx.x, chunkDistPx.y);
 
-    if (chunkDist.x <= halfThickness.x || chunkDist.y <= halfThickness.y)
+    float tileCov = 1.0 - smoothstep(0.0, 1.0, minTileDistPx);
+    float chunkCov = 1.0 - smoothstep(0.0, 1.0, minChunkDistPx);
+
+    float minTilePx = min(pixelsPerTile.x, pixelsPerTile.y);
+    float minChunkPx = min(pixelsPerChunk.x, pixelsPerChunk.y);
+    float tileFade = smoothstep(7.0, 22.0, minTilePx);
+    float chunkFade = smoothstep(14.0, 48.0, minChunkPx);
+
+    float chunkAlpha = chunkCov * chunkFade * 0.14;
+    float tileAlpha = tileCov * tileFade * 0.022;
+
+    if (chunkAlpha > tileAlpha && chunkAlpha > 0.001)
     {
-        return float4(1.0, 0.8, 0.0, 0.6);
+        return float4(SRGBToLinear(float3(0.95, 0.78, 0.30)), chunkAlpha);
     }
 
-    if (tileDist.x <= halfThickness.x || tileDist.y <= halfThickness.y)
+    if (tileAlpha > 0.001)
     {
-        return float4(1.0, 1.0, 1.0, 0.15);
+        return float4(1.0, 1.0, 1.0, tileAlpha);
     }
 
     discard;

@@ -1,9 +1,12 @@
 .vs
 Bin/
-log.txt
+x64/
 
-*.entities
-*.tilemap
+# Cache
+cache/
+
+# temp
+TilesetTest/
 
 # Unimported Assets
 *.[bB][mM][pP]

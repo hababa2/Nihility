@@ -29,6 +29,9 @@
     <Filter Include="Source Files\Containers">
       <UniqueIdentifier>{78a4a21a-9580-47c8-8bac-523fc3e34ad2}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Source Files\Math">
+      <UniqueIdentifier>{4e7c9b31-2a8d-4f63-9c12-7d5b8e3a1f04}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Source Files\ShaderIncludes">
       <UniqueIdentifier>{ffb18169-d51f-4747-9f0f-ba418759ed20}</UniqueIdentifier>
     </Filter>
@@ -47,6 +50,9 @@
     <Filter Include="Source Files\Rendering\UI">
       <UniqueIdentifier>{9e571a89-a4a6-4261-85cd-3cf53b42927e}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Source Files\Projects">
+      <UniqueIdentifier>{e00aec37-2f20-46a0-b961-85a748a09da1}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Nihility.hpp">
@@ -54,6 +60,12 @@
     </ClInclude>
     <ClInclude Include="Defines.hpp">
       <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TypeTraits.hpp">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Platform\DiscordRPC.hpp">
+      <Filter>Source Files\Platform</Filter>
     </ClInclude>
     <ClInclude Include="Platform\Platform.hpp">
       <Filter>Source Files\Platform</Filter>
@@ -73,6 +85,9 @@
     <ClInclude Include="Core\Time.hpp">
       <Filter>Source Files\Core</Filter>
     </ClInclude>
+    <ClInclude Include="Core\Profiler.hpp">
+      <Filter>Source Files\Core</Filter>
+    </ClInclude>
     <ClInclude Include="Core\File.hpp">
       <Filter>Source Files\Core</Filter>
     </ClInclude>
@@ -81,6 +96,9 @@
     </ClInclude>
     <ClInclude Include="Platform\Multithreading.hpp">
       <Filter>Source Files\Platform</Filter>
+    </ClInclude>
+    <ClInclude Include="Core\SaveSystem.hpp">
+      <Filter>Source Files\Core</Filter>
     </ClInclude>
     <ClInclude Include="Core\Settings.hpp">
       <Filter>Source Files\Core</Filter>
@@ -115,8 +133,68 @@
     <ClInclude Include="Rendering\PhysicalDevice.hpp">
       <Filter>Source Files\Rendering</Filter>
     </ClInclude>
+    <ClInclude Include="Containers\Array.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
     <ClInclude Include="Containers\CircularQueue.hpp">
       <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Containers\Hash.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Containers\Hashmap.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Containers\Hashset.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Containers\Path.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Containers\Queue.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Containers\Stack.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Containers\String.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Containers\StringView.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Containers\Vector.hpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Geometry.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Hashing.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Math.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\MathLib.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Matrices.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Noise.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Quaternions.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Random.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Spline.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Vectors.hpp">
+      <Filter>Source Files\Math</Filter>
     </ClInclude>
     <ClInclude Include="Rendering\Instance.hpp">
       <Filter>Source Files\Rendering</Filter>
@@ -134,6 +212,9 @@
       <Filter>Source Files\ShaderIncludes</Filter>
     </ClInclude>
     <ClInclude Include="Components\Components.hpp">
+      <Filter>Source Files\Components</Filter>
+    </ClInclude>
+    <ClInclude Include="Components\Reflection.hpp">
       <Filter>Source Files\Components</Filter>
     </ClInclude>
     <ClInclude Include="Components\Registry.hpp">
@@ -157,7 +238,16 @@
     <ClInclude Include="Physics\Tilemap.hpp">
       <Filter>Source Files\Physics</Filter>
     </ClInclude>
+    <ClInclude Include="Physics\Tileset.hpp">
+      <Filter>Source Files\Physics</Filter>
+    </ClInclude>
     <ClInclude Include="Resources\Scene.hpp">
+      <Filter>Source Files\Resources</Filter>
+    </ClInclude>
+    <ClInclude Include="Resources\Prefab.hpp">
+      <Filter>Source Files\Resources</Filter>
+    </ClInclude>
+    <ClInclude Include="Resources\Animation.hpp">
       <Filter>Source Files\Resources</Filter>
     </ClInclude>
     <ClInclude Include="Rendering\Buffer.hpp">
@@ -166,13 +256,16 @@
     <ClInclude Include="Resources\Font.hpp">
       <Filter>Source Files\Resources</Filter>
     </ClInclude>
+    <ClInclude Include="Rendering\RenderGraph.hpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClInclude>
     <ClInclude Include="Rendering\RenderTarget.hpp">
       <Filter>Source Files\Rendering</Filter>
     </ClInclude>
     <ClInclude Include="Rendering\UI.hpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClInclude>
-    <ClInclude Include="Rendering\Editor.hpp">
+    <ClInclude Include="Rendering\UILanguage.hpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClInclude>
     <ClInclude Include="Core\Function.hpp">
@@ -181,10 +274,37 @@
     <ClInclude Include="Core\Color.hpp">
       <Filter>Source Files\Core</Filter>
     </ClInclude>
+    <ClInclude Include="Projects\Project.hpp">
+      <Filter>Source Files\Projects</Filter>
+    </ClInclude>
+    <ClInclude Include="Projects\ProjectManager.hpp">
+      <Filter>Source Files\Projects</Filter>
+    </ClInclude>
+    <ClInclude Include="Resources\AssetHash.hpp">
+      <Filter>Source Files\Resources</Filter>
+    </ClInclude>
+    <ClInclude Include="Resources\AssetRegistry.hpp">
+      <Filter>Source Files\Resources</Filter>
+    </ClInclude>
+    <ClInclude Include="Projects\RecentProjects.hpp">
+      <Filter>Source Files\Projects</Filter>
+    </ClInclude>
+    <ClInclude Include="Projects\GameModule.hpp">
+      <Filter>Source Files\Projects</Filter>
+    </ClInclude>
+    <ClInclude Include="Projects\ProjectBuild.hpp">
+      <Filter>Source Files\Projects</Filter>
+    </ClInclude>
+    <ClInclude Include="Rendering\Particles.hpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Nihility.cpp">
       <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Platform\DiscordRPC.cpp">
+      <Filter>Source Files\Platform</Filter>
     </ClCompile>
     <ClCompile Include="Platform\PlatformWindows.cpp">
       <Filter>Source Files\Platform</Filter>
@@ -195,6 +315,9 @@
     <ClCompile Include="Core\Time.cpp">
       <Filter>Source Files\Core</Filter>
     </ClCompile>
+    <ClCompile Include="Core\Profiler.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
     <ClCompile Include="Platform\Memory.cpp">
       <Filter>Source Files\Platform</Filter>
     </ClCompile>
@@ -202,6 +325,9 @@
       <Filter>Source Files\Core</Filter>
     </ClCompile>
     <ClCompile Include="Core\Logger.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\SaveSystem.cpp">
       <Filter>Source Files\Core</Filter>
     </ClCompile>
     <ClCompile Include="Core\Settings.cpp">
@@ -224,6 +350,9 @@
     </ClCompile>
     <ClCompile Include="..\Lib\enkiTS\TaskScheduler_c.cpp">
       <Filter>Lib\enkiTS</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\Particles.cpp">
+      <Filter>Source Files\Rendering</Filter>
     </ClCompile>
     <ClCompile Include="Rendering\Renderer.cpp">
       <Filter>Source Files\Rendering</Filter>
@@ -252,6 +381,9 @@
     <ClCompile Include="Components\Registry.cpp">
       <Filter>Source Files\Components</Filter>
     </ClCompile>
+    <ClCompile Include="Components\Reflection.cpp">
+      <Filter>Source Files\Components</Filter>
+    </ClCompile>
     <ClCompile Include="Platform\Audio.cpp">
       <Filter>Source Files\Platform</Filter>
     </ClCompile>
@@ -261,7 +393,16 @@
     <ClCompile Include="Physics\Tilemap.cpp">
       <Filter>Source Files\Physics</Filter>
     </ClCompile>
+    <ClCompile Include="Physics\Tileset.cpp">
+      <Filter>Source Files\Physics</Filter>
+    </ClCompile>
     <ClCompile Include="Resources\Scene.cpp">
+      <Filter>Source Files\Resources</Filter>
+    </ClCompile>
+    <ClCompile Include="Resources\Prefab.cpp">
+      <Filter>Source Files\Resources</Filter>
+    </ClCompile>
+    <ClCompile Include="Resources\Animation.cpp">
       <Filter>Source Files\Resources</Filter>
     </ClCompile>
     <ClCompile Include="Resources\Font.cpp">
@@ -321,17 +462,56 @@
     <ClCompile Include="..\Lib\msdfgen\core\shape-description.cpp">
       <Filter>Lib\msdfgen</Filter>
     </ClCompile>
+    <ClCompile Include="Rendering\RenderGraph.cpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClCompile>
     <ClCompile Include="Rendering\RenderTarget.cpp">
       <Filter>Source Files\Rendering</Filter>
     </ClCompile>
     <ClCompile Include="Rendering\UI.cpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClCompile>
-    <ClCompile Include="Rendering\Editor.cpp">
+    <ClCompile Include="Rendering\UILanguage.cpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\UILayout.cpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\UIRender.cpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\UIWidgets.cpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClCompile>
     <ClCompile Include="Core\DataWriter.cpp">
       <Filter>Source Files\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="Projects\Project.cpp">
+      <Filter>Source Files\Projects</Filter>
+    </ClCompile>
+    <ClCompile Include="Projects\ProjectManager.cpp">
+      <Filter>Source Files\Projects</Filter>
+    </ClCompile>
+    <ClCompile Include="Resources\AssetRegistry.cpp">
+      <Filter>Source Files\Resources</Filter>
+    </ClCompile>
+    <ClCompile Include="Projects\RecentProjects.cpp">
+      <Filter>Source Files\Projects</Filter>
+    </ClCompile>
+    <ClCompile Include="Components\Components.cpp">
+      <Filter>Source Files\Components</Filter>
+    </ClCompile>
+    <ClCompile Include="Containers\Path.cpp">
+      <Filter>Source Files\Containers</Filter>
+    </ClCompile>
+    <ClCompile Include="Projects\GameModule.cpp">
+      <Filter>Source Files\Projects</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\Buffer.cpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Projects\ProjectBuild.cpp">
+      <Filter>Source Files\Projects</Filter>
     </ClCompile>
   </ItemGroup>
 </Project>

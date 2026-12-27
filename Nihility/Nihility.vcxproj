@@ -44,12 +44,12 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <OutDir>$(SolutionDir)Bin\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>$(SolutionDir)Bin\Int\$(Platform)\$(Configuration)\</IntDir>
+    <OutDir>$(SolutionDir)bin\$(Configuration)\</OutDir>
+    <IntDir>$(SolutionDir)bin\int\$(ProjectName)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <OutDir>$(SolutionDir)Bin\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>$(SolutionDir)Bin\Int\$(Platform)\$(Configuration)\</IntDir>
+    <OutDir>$(SolutionDir)bin\$(Configuration)\</OutDir>
+    <IntDir>$(SolutionDir)bin\int\$(ProjectName)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
@@ -64,7 +64,8 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>$(SolutionDir)Lib/libsndfile/sndfile.lib;$(SolutionDir)Lib/slang/slang.lib;%VULKAN_SDK%/Lib/vulkan-1.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)Lib/libsndfile/sndfile.lib;$(SolutionDir)Lib/slang/slang.lib;delayimp.lib;%VULKAN_SDK%/Lib/vulkan-1.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>slang.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -82,16 +83,38 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>$(SolutionDir)Lib/libsndfile/sndfile.lib;$(SolutionDir)Lib/slang/slang.lib;%VULKAN_SDK%/Lib/vulkan-1.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)Lib/libsndfile/sndfile.lib;$(SolutionDir)Lib/slang/slang.lib;delayimp.lib;%VULKAN_SDK%/Lib/vulkan-1.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>slang.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="..\Assets\ShaderIncludes\ShaderTypes.h" />
     <ClInclude Include="Components\Components.hpp" />
+    <ClInclude Include="Components\Reflection.hpp" />
     <ClInclude Include="Components\Registry.hpp" />
+    <ClInclude Include="Containers\Array.hpp" />
     <ClInclude Include="Containers\CircularQueue.hpp" />
+    <ClInclude Include="Containers\Hash.hpp" />
+    <ClInclude Include="Containers\Hashmap.hpp" />
+    <ClInclude Include="Containers\Hashset.hpp" />
+    <ClInclude Include="Containers\Path.hpp" />
     <ClInclude Include="Containers\Pool.hpp" />
+    <ClInclude Include="Containers\Queue.hpp" />
     <ClInclude Include="Containers\SparseSet.hpp" />
+    <ClInclude Include="Containers\Stack.hpp" />
+    <ClInclude Include="Containers\String.hpp" />
+    <ClInclude Include="Containers\StringView.hpp" />
+    <ClInclude Include="Containers\Vector.hpp" />
+    <ClInclude Include="Math\Geometry.hpp" />
+    <ClInclude Include="Math\Hashing.hpp" />
+    <ClInclude Include="Math\Math.hpp" />
+    <ClInclude Include="Math\MathLib.hpp" />
+    <ClInclude Include="Math\Matrices.hpp" />
+    <ClInclude Include="Math\Noise.hpp" />
+    <ClInclude Include="Math\Quaternions.hpp" />
+    <ClInclude Include="Math\Random.hpp" />
+    <ClInclude Include="Math\Spline.hpp" />
+    <ClInclude Include="Math\Vectors.hpp" />
     <ClInclude Include="Core\Color.hpp" />
     <ClInclude Include="Core\Containers.hpp" />
     <ClInclude Include="Core\DataReader.hpp" />
@@ -100,33 +123,49 @@
     <ClInclude Include="Core\File.hpp" />
     <ClInclude Include="Core\Function.hpp" />
     <ClInclude Include="Core\Logger.hpp" />
+    <ClInclude Include="Core\Profiler.hpp" />
+    <ClInclude Include="Core\SaveSystem.hpp" />
     <ClInclude Include="Core\Settings.hpp" />
     <ClInclude Include="Core\Time.hpp" />
     <ClInclude Include="Defines.hpp" />
+    <ClInclude Include="TypeTraits.hpp" />
     <ClInclude Include="Nihility.hpp" />
     <ClInclude Include="Physics\Physics.hpp" />
     <ClInclude Include="Physics\Tilemap.hpp" />
+    <ClInclude Include="Physics\Tileset.hpp" />
     <ClInclude Include="Platform\Audio.hpp" />
     <ClInclude Include="Platform\Input.hpp" />
     <ClInclude Include="Platform\Memory.hpp" />
+    <ClInclude Include="Platform\DiscordRPC.hpp" />
     <ClInclude Include="Platform\Multithreading.hpp" />
     <ClInclude Include="Platform\Platform.hpp" />
     <ClInclude Include="Platform\WindowsInclude.hpp" />
+    <ClInclude Include="Projects\GameModule.hpp" />
+    <ClInclude Include="Projects\Project.hpp" />
+    <ClInclude Include="Projects\ProjectBuild.hpp" />
+    <ClInclude Include="Projects\ProjectManager.hpp" />
+    <ClInclude Include="Projects\RecentProjects.hpp" />
     <ClInclude Include="Rendering\Buffer.hpp" />
     <ClInclude Include="Rendering\Device.hpp" />
-    <ClInclude Include="Rendering\Editor.hpp" />
     <ClInclude Include="Rendering\FrameArena.hpp" />
     <ClInclude Include="Rendering\Instance.hpp" />
     <ClInclude Include="Rendering\PhysicalDevice.hpp" />
+    <ClInclude Include="Rendering\Particles.hpp" />
     <ClInclude Include="Rendering\Renderer.hpp" />
     <ClInclude Include="Rendering\RenderingDefines.hpp" />
+    <ClInclude Include="Rendering\RenderGraph.hpp" />
     <ClInclude Include="Rendering\RenderTarget.hpp" />
     <ClInclude Include="Rendering\Shader.hpp" />
     <ClInclude Include="Rendering\Swapchain.hpp" />
     <ClInclude Include="Rendering\UI.hpp" />
+    <ClInclude Include="Rendering\UILanguage.hpp" />
     <ClInclude Include="Rendering\VulkanInclude.hpp" />
+    <ClInclude Include="Resources\Animation.hpp" />
+    <ClInclude Include="Resources\AssetHash.hpp" />
+    <ClInclude Include="Resources\AssetRegistry.hpp" />
     <ClInclude Include="Resources\AudioClip.hpp" />
     <ClInclude Include="Resources\Font.hpp" />
+    <ClInclude Include="Resources\Prefab.hpp" />
     <ClInclude Include="Resources\Resources.hpp" />
     <ClInclude Include="Resources\Scene.hpp" />
     <ClInclude Include="Resources\Texture.hpp" />
@@ -154,31 +193,52 @@
     <ClCompile Include="..\Lib\msdfgen\core\shape-description.cpp" />
     <ClCompile Include="..\Lib\msdfgen\core\Shape.cpp" />
     <ClCompile Include="..\Lib\stb\stb_vorbis.c" />
+    <ClCompile Include="Components\Components.cpp" />
+    <ClCompile Include="Components\Reflection.cpp" />
     <ClCompile Include="Components\Registry.cpp" />
+    <ClCompile Include="Containers\Path.cpp" />
     <ClCompile Include="Core\DataReader.cpp" />
     <ClCompile Include="Core\DataWriter.cpp" />
     <ClCompile Include="Core\Events.cpp" />
     <ClCompile Include="Core\File.cpp" />
     <ClCompile Include="Core\Logger.cpp" />
+    <ClCompile Include="Core\Profiler.cpp" />
+    <ClCompile Include="Core\SaveSystem.cpp" />
     <ClCompile Include="Core\Settings.cpp" />
     <ClCompile Include="Core\Time.cpp" />
     <ClCompile Include="Nihility.cpp" />
     <ClCompile Include="Physics\Physics.cpp" />
     <ClCompile Include="Physics\Tilemap.cpp" />
+    <ClCompile Include="Physics\Tileset.cpp" />
     <ClCompile Include="Platform\Audio.cpp" />
     <ClCompile Include="Platform\Input.cpp" />
+    <ClCompile Include="Platform\DiscordRPC.cpp" />
     <ClCompile Include="Platform\Memory.cpp" />
     <ClCompile Include="Platform\PlatformWindows.cpp" />
+    <ClCompile Include="Projects\GameModule.cpp" />
+    <ClCompile Include="Projects\Project.cpp" />
+    <ClCompile Include="Projects\ProjectBuild.cpp" />
+    <ClCompile Include="Projects\ProjectManager.cpp" />
+    <ClCompile Include="Projects\RecentProjects.cpp" />
+    <ClCompile Include="Rendering\Buffer.cpp" />
     <ClCompile Include="Rendering\Device.cpp" />
-    <ClCompile Include="Rendering\Editor.cpp" />
     <ClCompile Include="Rendering\Instance.cpp" />
     <ClCompile Include="Rendering\PhysicalDevice.cpp" />
+    <ClCompile Include="Rendering\Particles.cpp" />
     <ClCompile Include="Rendering\Renderer.cpp" />
+    <ClCompile Include="Rendering\RenderGraph.cpp" />
     <ClCompile Include="Rendering\RenderTarget.cpp" />
     <ClCompile Include="Rendering\Shader.cpp" />
     <ClCompile Include="Rendering\Swapchain.cpp" />
     <ClCompile Include="Rendering\UI.cpp" />
+    <ClCompile Include="Rendering\UILanguage.cpp" />
+    <ClCompile Include="Rendering\UILayout.cpp" />
+    <ClCompile Include="Rendering\UIRender.cpp" />
+    <ClCompile Include="Rendering\UIWidgets.cpp" />
+    <ClCompile Include="Resources\Animation.cpp" />
+    <ClCompile Include="Resources\AssetRegistry.cpp" />
     <ClCompile Include="Resources\Font.cpp" />
+    <ClCompile Include="Resources\Prefab.cpp" />
     <ClCompile Include="Resources\Resources.cpp" />
     <ClCompile Include="Resources\Scene.cpp" />
     <ClCompile Include="Resources\Texture.cpp" />

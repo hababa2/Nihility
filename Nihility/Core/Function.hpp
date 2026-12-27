@@ -2,8 +2,9 @@
 
 #include "Defines.hpp"
 
-#include <utility>
-#include <functional>
+#include <cstddef>
+#include <cstdlib>
+#include <memory>
 
 template <typename Signature, U64 InlineSize = 128>
 class Function;
@@ -13,37 +14,58 @@ class Function<Ret(Args...), InlineSize>
 {
 	enum class Op { Destroy, Move };
 
-	using InvokeFn = Ret(*)(void*, Args...);
+	using InvokeFn = Ret(*)(void*, Args&&...);
 	using ManagerFn = void (*)(void* destState, void* srcState, void* destSbo, void* srcSbo, Op op);
 
-	static void EmptyInvoke(void*, Args...) {}
+	static Ret EmptyInvoke(void*, Args&&...)
+	{
+		if constexpr (!IsVoid<Ret>)
+		{
+			BreakPoint;
+			if constexpr (IsDefaultConstructible<Ret>)
+			{
+				return Ret{};
+			}
+			else
+			{
+				std::abort();
+			}
+		}
+	}
 
 public:
 	Function() = default;
-	Function(std::nullptr_t) noexcept {}
+	Function(NullPointer) noexcept {}
 
-	template <typename T> requires (!std::same_as<std::decay_t<T>, Function>)
-		Function(T&& callable)
+	template <typename T>
+		requires (!SameAs<Decayed<T>, Function>) &&
+		IsInvocableR<Ret, Decayed<T>&, Args...>
+	Function(T&& callable)
 	{
-		using Decayed = std::decay_t<T>;
+		using DecayedT = Decayed<T>;
 
-		if constexpr (std::is_empty_v<Decayed> && std::is_trivially_default_constructible_v<Decayed>)
+		if constexpr (IsPointer<DecayedT> || IsMemberPointer<DecayedT>)
 		{
-			invoke = &Invoke<Decayed>;
+			if (!callable) { return; }
+		}
+
+		if constexpr (IsEmpty<DecayedT> && IsTriviallyDefaultConstructible<DecayedT>)
+		{
+			invoke = &InvokeCallable<DecayedT>;
 			return;
 		}
 
-		invoke = &Invoke<Decayed>;
-		manager = &Manage<Decayed>;
+		invoke = &InvokeCallable<DecayedT>;
+		manager = &Manage<DecayedT>;
 
-		if constexpr (IsInline<Decayed>())
+		if constexpr (IsInline<DecayedT>())
 		{
-			std::construct_at(reinterpret_cast<Decayed*>(sboBuffer), std::forward<T>(callable));
+			std::construct_at(reinterpret_cast<DecayedT*>(sboBuffer), Forward<T>(callable));
 			state = sboBuffer;
 		}
 		else
 		{
-			state = new Decayed(std::forward<T>(callable));
+			state = new DecayedT(Forward<T>(callable));
 		}
 	}
 
@@ -63,12 +85,10 @@ public:
 		if (manager)
 		{
 			manager(&state, other.state, sboBuffer, nullptr, Op::Move);
-			if (!state) { state = sboBuffer; }
-
-			other.invoke = &EmptyInvoke;
 			other.manager = nullptr;
 			other.state = nullptr;
 		}
+		other.invoke = &EmptyInvoke;
 	}
 
 	Function& operator=(Function&& other) noexcept
@@ -76,12 +96,12 @@ public:
 		if (this != &other)
 		{
 			this->~Function();
-			new (this) Function(std::move(other));
+			std::construct_at(this, Move(other));
 		}
 		return *this;
 	}
 
-	Function& operator=(std::nullptr_t) noexcept
+	Function& operator=(NullPointer) noexcept
 	{
 		this->~Function();
 		invoke = &EmptyInvoke;
@@ -101,16 +121,24 @@ public:
 		return IsValid();
 	}
 
-	void operator()(Args... args) const
+	NH_NODISCARD const void* CodeAddress() const noexcept
 	{
-		invoke(state, std::forward<Args>(args)...);
+		if (manager) { return reinterpret_cast<const void*>(manager); }
+		return (invoke != &EmptyInvoke) ? reinterpret_cast<const void*>(invoke) : nullptr;
+	}
+
+	Ret operator()(Args... args) const
+	{
+		return invoke(state, Forward<Args>(args)...);
 	}
 
 private:
 	template <typename T>
 	static constexpr bool IsInline()
 	{
-		return sizeof(T) <= InlineSize && alignof(T) <= alignof(std::max_align_t) && std::is_nothrow_move_constructible_v<T>;
+		return sizeof(T) <= InlineSize &&
+			alignof(T) <= alignof(std::max_align_t) &&
+			IsNothrowMoveConstructible<T>;
 	}
 
 	template <typename T>
@@ -126,18 +154,44 @@ private:
 		case Op::Move: {
 			if constexpr (IsInline<T>())
 			{
-				std::construct_at(static_cast<T*>(destSbo), std::move(*src));
+				std::construct_at(static_cast<T*>(destSbo), Move(*src));
 				std::destroy_at(src);
+				*static_cast<void**>(destState) = destSbo;
 			}
-			else { *static_cast<void**>(destState) = src; }
+			else
+			{
+				*static_cast<void**>(destState) = src;
+			}
 		} break;
 		}
 	}
 
 	template <typename T>
-	static void Invoke(void* state, Args... args)
+	static Ret InvokeCallable(void* state, Args&&... args)
 	{
-		std::invoke(*static_cast<T*>(state), std::forward<Args>(args)...);
+		if constexpr (IsEmpty<T> && IsTriviallyDefaultConstructible<T>)
+		{
+			T stateless{};
+			if constexpr (IsVoid<Ret>)
+			{
+				Invoke(stateless, Forward<Args>(args)...);
+			}
+			else
+			{
+				return Invoke(stateless, Forward<Args>(args)...);
+			}
+		}
+		else
+		{
+			if constexpr (IsVoid<Ret>)
+			{
+				Invoke(*static_cast<T*>(state), Forward<Args>(args)...);
+			}
+			else
+			{
+				return Invoke(*static_cast<T*>(state), Forward<Args>(args)...);
+			}
+		}
 	}
 
 	InvokeFn invoke = &EmptyInvoke;

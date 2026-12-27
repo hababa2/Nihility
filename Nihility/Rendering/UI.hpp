@@ -10,7 +10,6 @@
 #include "Components/Registry.hpp"
 #include "Resources/Resources.hpp"
 
-#include <glm/glm.hpp>
 
 #undef CreateWindow
 
@@ -101,12 +100,18 @@ struct NH_API UIRectDef
 {
 	UIVector pos = { 0_px, 0_px };
 	UIVector size = { 100_px, 100_px };
-	glm::vec2 anchor{ 0.0f, 0.0f };
+	Vector2 anchor{ 0.0f, 0.0f };
 
 	UIValue marginTop = 0_px;
 	UIValue marginRight = 0_px;
 	UIValue marginBottom = 0_px;
 	UIValue marginLeft = 0_px;
+};
+
+struct Scissor
+{
+	Vector2UInt extent;
+	Vector2Int offset;
 };
 
 struct NH_API UIRect
@@ -119,10 +124,13 @@ struct NH_API UIRect
 	UIValue marginBottom = 0_px;
 	UIValue marginLeft = 0_px;
 
-	glm::vec2 anchor{ 0.0f, 0.0f };
+	Vector2 anchor{ 0.0f, 0.0f };
 
-	glm::vec2 resolvedPos = { 0.0f, 0.0f };
-	glm::vec2 resolvedSize = { 0.0f, 0.0f };
+	Vector2 resolvedPos = { 0.0f, 0.0f };
+	Vector2 resolvedSize = { 0.0f, 0.0f };
+
+	Vector2 cachedAbsPos = { 0.0f, 0.0f };
+	Scissor cachedScissor{};
 
 	bool cascadedHidden = false;
 	bool cascadedHitTestInvisible = false;
@@ -160,8 +168,8 @@ struct NH_API UIHierarchy
 	void Serialize(DataWriter& writer) const
 	{
 		writer.Write(parent);
-		writer.Write(children.size());
-		writer.Write(children.data(), children.size() * sizeof(Entity));
+		writer.Write(children.Size());
+		writer.Write(children.Data(), children.Size() * sizeof(Entity));
 	}
 
 	void Deserialize(DataReader& reader)
@@ -169,29 +177,102 @@ struct NH_API UIHierarchy
 		reader.Read(parent);
 		U64 size = 0;
 		reader.Read(size);
-		children.resize(size);
-		reader.Read(children.data(), children.size() * sizeof(Entity));
+		children.Resize(size);
+		reader.Read(children.Data(), children.Size() * sizeof(Entity));
+	}
+
+	void RemapEntities(const EntityRemapper& remapper)
+	{
+		parent = remapper.Remap(parent);
+
+		U64 writeIdx = 0;
+		for (U64 i = 0; i < children.Size(); ++i)
+		{
+			Entity mapped = remapper.Remap(children[i]);
+			if (mapped.Valid())
+			{
+				children[writeIdx++] = mapped;
+			}
+		}
+		children.Resize(writeIdx);
 	}
 };
 
 struct NH_API UIPanel
 {
 	Color color{ 0.2f, 0.2f, 0.2f, 1.0f };
-	U32 textureId = U32_MAX;
+	AssetId textureAssetId = InvalidAssetId;
+	U32 runtimeTextureIndex = U32_MAX;
+	Vector2 uvMin{ 0.0f, 0.0f };
+	Vector2 uvMax{ 1.0f, 1.0f };
 	F32 cornerRadius = 0.0f;
+	F32 borderThickness = 0.0f;
+	Color borderColor{ 0.0f, 0.0f, 0.0f, 0.0f };
+
+	void SetTexture(AssetId assetId)
+	{
+		textureAssetId = assetId;
+		runtimeTextureIndex = U32_MAX;
+		uvMin = { 0.0f, 0.0f };
+		uvMax = { 1.0f, 1.0f };
+	}
+
+	void SetTextureRegion(AssetId assetId, const Vector2& minUv, const Vector2& maxUv)
+	{
+		textureAssetId = assetId;
+		runtimeTextureIndex = U32_MAX;
+		uvMin = minUv;
+		uvMax = maxUv;
+	}
+
+	void SetRuntimeTexture(U32 bindlessSlot)
+	{
+		textureAssetId = InvalidAssetId;
+		runtimeTextureIndex = bindlessSlot;
+		uvMin = { 0.0f, 0.0f };
+		uvMax = { 1.0f, 1.0f };
+	}
+
+	void ClearTexture()
+	{
+		textureAssetId = InvalidAssetId;
+		runtimeTextureIndex = U32_MAX;
+		uvMin = { 0.0f, 0.0f };
+		uvMax = { 1.0f, 1.0f };
+	}
+
+	U32 ResolveBindlessIndex() const
+	{
+		if (runtimeTextureIndex != U32_MAX)
+		{
+			return runtimeTextureIndex;
+		}
+		if (textureAssetId != InvalidAssetId)
+		{
+			return Resources::GetTextureBindlessIndex(textureAssetId);
+		}
+		return U32_MAX;
+	}
 
 	void Serialize(DataWriter& writer) const
 	{
 		writer.Write(color);
-		writer.Write(textureId);
+		writer.Write(textureAssetId);
 		writer.Write(cornerRadius);
 	}
 
 	void Deserialize(DataReader& reader)
 	{
 		reader.Read(color);
-		reader.Read(textureId);
+		reader.Read(textureAssetId);
 		reader.Read(cornerRadius);
+
+		runtimeTextureIndex = U32_MAX;
+
+		if (textureAssetId != InvalidAssetId)
+		{
+			Resources::Load<Texture>(textureAssetId);
+		}
 	}
 };
 
@@ -199,6 +280,7 @@ struct NH_API UIInteractable
 {
 	bool isHovered = false;
 	bool isPressed = false;
+	bool hoverHighlight = true;
 
 	String onClickName = "";
 	String onHoverEnterName = "";
@@ -237,10 +319,16 @@ struct NH_API UIHidden
 	void Deserialize(DataReader& reader) {}
 };
 
+struct NH_API UIEditorElement
+{
+	void Serialize(DataWriter& writer) const {}
+	void Deserialize(DataReader& reader) {}
+};
+
 struct NH_API UIWindow
 {
 	F32 titleBarHeight = 24.0f;
-	glm::vec2 dragOffset{ 0.0f, 0.0f };
+	Vector2 dragOffset{ 0.0f, 0.0f };
 	bool isDragging = false;
 
 	U32 bodyEntity = U32_MAX;
@@ -256,13 +344,18 @@ struct NH_API UIWindow
 		reader.Read(titleBarHeight);
 		reader.Read(bodyEntity);
 	}
+
+	void RemapEntities(const EntityRemapper& remapper)
+	{
+		bodyEntity = remapper.Remap(bodyEntity);
+	}
 };
 
 struct NH_API UIResizable
 {
 	F32 edgeThickness = 6.0f;
-	glm::vec2 minSize{ 50.0f, 50.0f };
-	glm::vec2 maxSize{ FLT_MAX, FLT_MAX };
+	Vector2 minSize{ 50.0f, 50.0f };
+	Vector2 maxSize{ FLT_MAX, FLT_MAX };
 
 	bool isDragging = false;
 	bool draggingRight = false;
@@ -287,10 +380,21 @@ struct NH_API UIResizable
 
 struct NH_API UIScrollArea
 {
+	static constexpr F32 ScrollbarWidth = 8.0f;
+	static constexpr F32 ScrollbarMargin = 3.0f;
+
 	U32 contentEntity = U32_MAX;
-	glm::vec2 scrollOffset{ 0.0f, 0.0f };
+	Vector2 scrollOffset{ 0.0f, 0.0f };
 	F32 scrollSpeed = 30.0f;
 	F32 padding = 10.0f;
+	F32 contentHeight = 0.0f;
+	bool showScrollbar = true;
+
+	// Transient scrollbar drag state (not serialized)
+	bool isDraggingScrollbar = false;
+	bool isHoveringScrollbar = false;
+	F32 dragStartMouseY = 0.0f;
+	F32 dragStartScrollY = 0.0f;
 
 	void Serialize(DataWriter& writer) const
 	{
@@ -307,12 +411,158 @@ struct NH_API UIScrollArea
 		reader.Read(scrollSpeed);
 		reader.Read(padding);
 	}
+
+	void RemapEntities(const EntityRemapper& remapper)
+	{
+		contentEntity = remapper.Remap(contentEntity);
+	}
 };
 
 struct NH_API ScrollAreaEntities
 {
 	Entity viewport;
 	Entity content;
+};
+
+struct NH_API WindowEntities
+{
+	Entity root;
+	Entity body;
+	Entity titleText;
+};
+
+struct NH_API CollapsibleSectionEntities
+{
+	Entity root;
+	Entity header;
+	Entity body;
+};
+
+struct NH_API TabBarEntities
+{
+	Entity root;
+	Entity tabStrip;
+	Entity contentArea;
+};
+
+struct NH_API UICollapsibleSection
+{
+	U32 headerEntity = U32_MAX;
+	U32 chevronEntity = U32_MAX;
+	U32 titleEntity = U32_MAX;
+	U32 accentEntity = U32_MAX;
+	U32 bodyEntity = U32_MAX;
+	bool collapsed = false;
+	F32 headerHeight = 26.0f;
+	String onToggleName = "";
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(headerEntity);
+		writer.Write(chevronEntity);
+		writer.Write(titleEntity);
+		writer.Write(accentEntity);
+		writer.Write(bodyEntity);
+		writer.Write(collapsed);
+		writer.Write(headerHeight);
+		writer.Write(onToggleName);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(headerEntity);
+		reader.Read(chevronEntity);
+		reader.Read(titleEntity);
+		reader.Read(accentEntity);
+		reader.Read(bodyEntity);
+		reader.Read(collapsed);
+		reader.Read(headerHeight);
+		reader.Read(onToggleName);
+	}
+
+	void RemapEntities(const EntityRemapper& remapper)
+	{
+		headerEntity = remapper.Remap(headerEntity);
+		chevronEntity = remapper.Remap(chevronEntity);
+		titleEntity = remapper.Remap(titleEntity);
+		accentEntity = remapper.Remap(accentEntity);
+		bodyEntity = remapper.Remap(bodyEntity);
+	}
+};
+
+struct NH_API UITabEntry
+{
+	String label;
+	U32 buttonEntity = U32_MAX;
+	U32 indicatorEntity = U32_MAX;
+	U32 contentEntity = U32_MAX;
+};
+
+struct NH_API UITabBar
+{
+	U32 tabStripEntity = U32_MAX;
+	U32 contentAreaEntity = U32_MAX;
+	Vector<UITabEntry> tabs;
+	I32 activeTab = 0;
+	F32 tabBarHeight = 28.0f;
+	Color activeTabColor{ 0.20f, 0.22f, 0.28f, 1.0f };
+	Color inactiveTabColor{ 0.12f, 0.12f, 0.15f, 1.0f };
+	Color indicatorColor{ 0.30f, 0.58f, 0.90f, 1.0f };
+	String onTabChangedName = "";
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(tabStripEntity);
+		writer.Write(contentAreaEntity);
+		writer.Write(activeTab);
+		writer.Write(tabBarHeight);
+		writer.Write(activeTabColor);
+		writer.Write(inactiveTabColor);
+		writer.Write(indicatorColor);
+		writer.Write(onTabChangedName);
+		writer.Write(tabs.Size());
+		for (const UITabEntry& tab : tabs)
+		{
+			writer.Write(tab.label);
+			writer.Write(tab.buttonEntity);
+			writer.Write(tab.indicatorEntity);
+			writer.Write(tab.contentEntity);
+		}
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(tabStripEntity);
+		reader.Read(contentAreaEntity);
+		reader.Read(activeTab);
+		reader.Read(tabBarHeight);
+		reader.Read(activeTabColor);
+		reader.Read(inactiveTabColor);
+		reader.Read(indicatorColor);
+		reader.Read(onTabChangedName);
+		U64 count = 0;
+		reader.Read(count);
+		tabs.Resize(count);
+		for (U64 i = 0; i < count; ++i)
+		{
+			reader.Read(tabs[i].label);
+			reader.Read(tabs[i].buttonEntity);
+			reader.Read(tabs[i].indicatorEntity);
+			reader.Read(tabs[i].contentEntity);
+		}
+	}
+
+	void RemapEntities(const EntityRemapper& remapper)
+	{
+		tabStripEntity = remapper.Remap(tabStripEntity);
+		contentAreaEntity = remapper.Remap(contentAreaEntity);
+		for (UITabEntry& tab : tabs)
+		{
+			tab.buttonEntity = remapper.Remap(tab.buttonEntity);
+			tab.indicatorEntity = remapper.Remap(tab.indicatorEntity);
+			tab.contentEntity = remapper.Remap(tab.contentEntity);
+		}
+	}
 };
 
 struct NH_API UIClipMask
@@ -335,14 +585,25 @@ struct NH_API UIText
 
 	bool wrapText = false;
 	bool autoFit = false;
+	bool verticalCenter = false;
 	F32 minAutoFitSize = 8.0f;
 
 	String wrappedText;
 
+	// Transient layout cache (not serialized)
+	U64 cachedLayoutHash = 0;
+	F32 cachedLayoutWidth = -1.0f;
+	F32 cachedBaseFontSize = -1.0f;
+	F32 cachedFittedFontSize = 16.0f;
+	F32 cachedMinAutoFitSize = 8.0f;
+	const Font* cachedFontPtr = nullptr;
+	bool cachedWrapFlag = false;
+	bool cachedAutoFitFlag = false;
+
 	void Serialize(DataWriter& writer) const
 	{
 		writer.Write(text);
-		writer.Write(font->Name());
+		writer.Write(font ? font->Name() : String{});
 		writer.Write(color);
 		writer.Write(alignment);
 		writer.Write(boldness);
@@ -352,67 +613,180 @@ struct NH_API UIText
 		writer.Write(minAutoFitSize);
 	}
 
-	void Deserialize(DataReader& reader)
-	{
-		text = reader.ReadString();
-
-		WString fontName = reader.ReadString<CW>();
-		font = Resources::Load<Font>(fontName);
-
-		reader.Read(color);
-		reader.Read(alignment);
-		reader.Read(boldness);
-		reader.Read(fontSize);
-		reader.Read(wrapText);
-		reader.Read(autoFit);
-		reader.Read(minAutoFitSize);
-	}
+	void Deserialize(DataReader& reader);
 };
 
 struct NH_API UITextInput
 {
 	static constexpr U32 MaxLength = 256;
+	static constexpr F32 LeftPadding = 6.0f;
+	static constexpr F32 RightPadding = 12.0f;
 
 	String text = "";
 	String hintText = "Enter Text";
 	std::shared_ptr<Font> font;
 	U32 textEntity = U32_MAX;
 	U32 caretEntity = U32_MAX;
+	U32 selectionEntity = U32_MAX;
 	U32 caretIndex = 0;
+	U32 selectionAnchor = 0;
 	F32 scrollOffset = 0.0f;
+	F64 caretBlinkResetTime = 0.0;
 	bool isFocused = false;
+	bool isSelecting = false;
+	F32 dragSpeed = 0.0f;
+	bool isPendingDrag = false;
+	bool isDraggingValue = false;
+	F32 dragStartMouseX = 0.0f;
+	F64 dragStartValue = 0.0;
+	String onChangeName = "";
+	String onSubmitName = "";
 
 	enum class InputType { Text, Integer, Float };
 	InputType type = InputType::Text;
 
+	bool HasSelection() const { return selectionAnchor != caretIndex; }
+	U32 SelectionStart() const { return selectionAnchor < caretIndex ? selectionAnchor : caretIndex; }
+	U32 SelectionEnd() const { return selectionAnchor > caretIndex ? selectionAnchor : caretIndex; }
+	void ClearSelection() { selectionAnchor = caretIndex; }
+
 	void Serialize(DataWriter& writer) const
 	{
+		writer.Write(text);
 		writer.Write(hintText);
-		writer.Write(font->Name());
+		writer.Write(font ? font->Name() : String{});
 		writer.Write(textEntity);
 		writer.Write(caretEntity);
 		writer.Write(caretIndex);
 		writer.Write(type);
 	}
 
-	void Deserialize(DataReader& reader)
+	void Deserialize(DataReader& reader);
+
+	void RemapEntities(const EntityRemapper& remapper)
 	{
-		hintText = reader.ReadString();
-
-		WString fontName = reader.ReadString<CW>();
-		font = Resources::Load<Font>(fontName);
-
-		reader.Read(textEntity);
-		reader.Read(caretEntity);
-		reader.Read(caretIndex);
-		reader.Read(type);
+		textEntity = remapper.Remap(textEntity);
+		caretEntity = remapper.Remap(caretEntity);
+		selectionEntity = remapper.Remap(selectionEntity);
 	}
 };
 
-struct Scissor
+struct NH_API UICheckbox
 {
-	glm::uvec2 extent;
-	glm::ivec2 offset;
+	bool checked = false;
+	U32 checkMarkEntity = U32_MAX;
+	Color uncheckedColor{ 0.16f, 0.16f, 0.19f, 1.0f };
+	Color checkedColor{ 0.28f, 0.56f, 0.85f, 1.0f };
+	String onToggleName = "";
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(checked);
+		writer.Write(checkMarkEntity);
+		writer.Write(uncheckedColor);
+		writer.Write(checkedColor);
+		writer.Write(onToggleName);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(checked);
+		reader.Read(checkMarkEntity);
+		reader.Read(uncheckedColor);
+		reader.Read(checkedColor);
+		onToggleName = reader.ReadString();
+	}
+
+	void RemapEntities(const EntityRemapper& remapper)
+	{
+		checkMarkEntity = remapper.Remap(checkMarkEntity);
+	}
+};
+
+struct NH_API UISlider
+{
+	F32 value = 0.0f;
+	F32 minValue = 0.0f;
+	F32 maxValue = 1.0f;
+	bool isDragging = false;
+	U32 fillEntity = U32_MAX;
+	U32 knobEntity = U32_MAX;
+	String onValueChangedName = "";
+
+	F32 Normalized() const
+	{
+		F32 span = maxValue - minValue;
+		return (span > 0.0f) ? Math::Clamp((value - minValue) / span, 0.0f, 1.0f) : 0.0f;
+	}
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(value);
+		writer.Write(minValue);
+		writer.Write(maxValue);
+		writer.Write(fillEntity);
+		writer.Write(knobEntity);
+		writer.Write(onValueChangedName);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(value);
+		reader.Read(minValue);
+		reader.Read(maxValue);
+		reader.Read(fillEntity);
+		reader.Read(knobEntity);
+		onValueChangedName = reader.ReadString();
+		isDragging = false;
+	}
+
+	void RemapEntities(const EntityRemapper& remapper)
+	{
+		fillEntity = remapper.Remap(fillEntity);
+		knobEntity = remapper.Remap(knobEntity);
+	}
+};
+
+struct NH_API UILayoutGroup
+{
+	enum class Direction : U8
+	{
+		Vertical = 0,
+		Horizontal
+	};
+
+	Direction direction = Direction::Vertical;
+	F32 spacing = 6.0f;
+	F32 paddingLeft = 0.0f;
+	F32 paddingTop = 0.0f;
+	F32 paddingRight = 0.0f;
+	F32 paddingBottom = 0.0f;
+	bool stretchCrossAxis = false;
+	bool resizeToFit = false;
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(direction);
+		writer.Write(spacing);
+		writer.Write(paddingLeft);
+		writer.Write(paddingTop);
+		writer.Write(paddingRight);
+		writer.Write(paddingBottom);
+		writer.Write(stretchCrossAxis);
+		writer.Write(resizeToFit);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(direction);
+		reader.Read(spacing);
+		reader.Read(paddingLeft);
+		reader.Read(paddingTop);
+		reader.Read(paddingRight);
+		reader.Read(paddingBottom);
+		reader.Read(stretchCrossAxis);
+		reader.Read(resizeToFit);
+	}
 };
 
 struct UIDrawCmd
@@ -425,17 +799,22 @@ struct UIDrawCmd
 
 struct UIVertex
 {
-	glm::vec2 position;
-	glm::vec2 uv;
-	glm::vec4 color;
+	Vector2 position;
+	Vector2 uv;
+	Vector2 texUv;
+	Vector4 color;
 	U32 textureIndex = U32_MAX;
+	Vector2 rectSize{ 0.0f, 0.0f };
+	F32 cornerRadius = 0.0f;
+	F32 borderThickness = 0.0f;
+	Vector4 borderColor{ 0.0f, 0.0f, 0.0f, 0.0f };
 };
 
 struct TextVertex
 {
-	glm::vec2 position;
-	glm::vec2 uv;
-	glm::vec4 color;
+	Vector2 position;
+	Vector2 uv;
+	Vector4 color;
 	F32 boldness;
 	U32 textureIndex;
 };
@@ -449,16 +828,55 @@ public:
 	static Entity CreatePanel(const UIRectDef& def, const Color& color, Entity parent = {});
 	static Entity CreateText(const UIRectDef& def, const String& text, UIValue fontSize, bool wrapText = false, bool autoFit = false, const Color& color = { 0.0f, 0.0f, 0.0f, 1.0f }, Entity parent = {});
 	static Entity CreateTextInput(const UIRectDef& def, Entity parent = {}, bool noSerialization = false);
-	static Button CreateButton(const UIRectDef& def, const String& text, const Color& color = { 0.3f, 0.3f, 0.3f, 1.0f }, Entity parent = {}, bool noSerialization = false);
+	static Button CreateButton(const UIRectDef& def, const String& text, const Color& color = { 0.3f, 0.3f, 0.3f, 1.0f }, Entity parent = {}, bool defaultHoverEffect = true, bool noSerialization = false);
 	static Entity CreateWindow(const UIRectDef& def, const String& title, bool resizable = false, bool noSerialization = false);
+	static WindowEntities CreateFloatingWindow(const UIRectDef& def, const String& title, bool resizable = true, bool noSerialization = false);
 	static ScrollAreaEntities CreateScrollArea(const UIRectDef& def, Entity parent = {}, bool noSerialization = false);
+	static Entity CreateCheckbox(const UIRectDef& def, const String& label, bool initialChecked = false, Entity parent = {}, bool noSerialization = false);
+	static Entity CreateSlider(const UIRectDef& def, F32 minVal, F32 maxVal, F32 initialVal, Entity parent = {}, bool noSerialization = false);
+	static Entity CreateLayoutGroup(const UIRectDef& def, UILayoutGroup::Direction direction = UILayoutGroup::Direction::Vertical, F32 spacing = 6.0f, Entity parent = {}, bool noSerialization = false);
+	static CollapsibleSectionEntities CreateCollapsibleSection(
+		const UIRectDef& def,
+		const String& title,
+		Entity parent = {},
+		bool initiallyCollapsed = false,
+		bool autoLayoutBody = false,
+		const Color& accentColor = { 0.30f, 0.58f, 0.90f, 1.0f },
+		bool noSerialization = false
+	);
+	static void SetCollapsibleSectionCollapsed(Entity sectionRoot, bool collapsed, bool triggerCallback = true);
 
+	static TabBarEntities CreateTabBar(const UIRectDef& def, Entity parent = {}, F32 tabBarHeight = 28.0f, bool noSerialization = false);
+	static Entity AddTab(Entity tabBarRoot, const String& label, bool noSerialization = false);
+	static void SetActiveTab(Entity tabBarRoot, I32 tabIndex, bool triggerCallback = true);
+	static I32 GetActiveTab(Entity tabBarRoot);
+
+	static void SetTextInputText(Entity inputEntity, const String& text);
+	static bool HasTextFocus();
+	static void ClearFocus();
+
+	static U32 HoveredEntity();
+	static U32 ActiveEntity();
+	static void BringWindowToFront(U32 windowId);
+	static Vector2 WindowSize();
+
+	static void RebuildZOrder();
 	static void DestroyChildren(Entity parent);
 
 	static void RegisterAction(const String& name, Function<void()> callback);
+	static void UnregisterAction(const String& name);
+	static void UnloadModuleActions(void* nativeModuleHandle);
 
-	static glm::vec2 GetAbsoluteUIPosition(U32 entityId);
+	static bool IsEditorEntity(U32 entityId);
+	static bool GetViewportBoundsForEntity(U32 entityId, Vector2& outOrigin, Vector2& outSize);
+
+	static Vector2 GetAbsoluteUIPosition(U32 entityId);
 	static Scissor GetAbsoluteScissor(U32 entityId);
+
+	static U32 FocusedEntity();
+	static void SetFocusedEntity(U32 entityId, bool showFocusRing = true);
+	static bool IsNavigationActive();
+	static void ScrollEntityIntoView(U32 entityId);
 
 	static std::shared_ptr<Font> GetFont();
 
@@ -468,40 +886,65 @@ private:
 	static void Update();
 
 	static void ResolveUnits();
+	static void UpdateCachedTransforms();
 	static void UpdateInput();
+	static void UpdateNavigation();
 	static void UpdateLayouts();
 	static void UpdateVisuals();
 
 	static void ProcessInteractable(U32 id);
 	static void ProcessScrollArea(U32 id);
 	static void ProcessTextInput(U32 id);
+	static void ProcessCheckbox(U32 id);
+	static void ProcessSlider(U32 id);
 	static void ProcessResizable(U32 id);
 	static void ProcessWindow(U32 id);
 
 	static void HandleCursor(const UIResizable& resizable, bool onRightEdge, bool onLeftEdge, bool onBottomEdge, bool onTopEdge);
-	static void GenerateTextData(const glm::vec2& absPos, const glm::mat4& uiProjection, const UIText& textComp, Vector<TextVertex>& outVertices, Vector<U32>& outIndices, UIDrawCmd& command);
+	static void GenerateTextData(const Vector2& absPos, const Vector2& containerSize, const Matrix4& uiProjection, const UIText& textComp, Vector<TextVertex>& outVertices, Vector<U32>& outIndices, UIDrawCmd& command);
+	static void GenerateTextDataView(
+		const Vector2& absPos,
+		const Vector2& containerSize,
+		const Vector2& projScale,
+		const Vector2& projOffset,
+		StringView displayText,
+		Font& fontRef,
+		F32 fontSize,
+		const Color& color,
+		F32 boldness,
+		TextAlignment alignment,
+		bool verticalCenter,
+		Vector<TextVertex>& outVertices,
+		Vector<U32>& outIndices,
+		UIDrawCmd& command
+	);
 	static F32 GetTextWidth(const UIText& textComp);
 	static F32 GetTextWidthUpToIndex(const UIText& textComp, U32 stopIndex);
 	static U32 CalculateCursorIndexFromMouse(const UIText& textComp, F32 localMouseX);
 	static F32 MeasureTextWidth(std::shared_ptr<Font> font, const String& text, F32 fontSize);
 	static String CalculateWrappedText(std::shared_ptr<Font> font, const String& text, F32 fontSize, F32 maxWidth);
-	static void BringWindowToFront(U32 windowId);
-	static glm::vec2 GetParentSize(U32 id);
-	static F32 ResolveUIValue(const UIValue& val, F32 parentAxis, glm::vec2 parentSize, glm::vec2 viewportSize, F32 dpi, F32 parentFontSize);
-	static void SetUIValueFromPixels(UIValue& val, F32 targetPixels, F32 parentAxis, glm::vec2 parentSize, glm::vec2 viewportSize, F32 dpi, F32 parentFontSize);
+	static Vector2 GetParentSize(U32 id);
+	static F32 ResolveUIValue(const UIValue& val, F32 parentAxis, Vector2 parentSize, Vector2 viewportSize, F32 dpi, F32 parentFontSize);
+	static void SetUIValueFromPixels(UIValue& val, F32 targetPixels, F32 parentAxis, Vector2 parentSize, Vector2 viewportSize, F32 dpi, F32 parentFontSize);
 
 	static void TriggerAction(const String& name);
+	static void FlushDeferredUnregisters();
+	static void UnregisterUnusedActions(Hashset<String>& candidateNames);
 
 	static void Render(VkCommandBuffer_T* cmd);
 
 	static void AttachToParent(Entity child, Entity parent);
 
-	static glm::vec2 WindowSize();
+	static void EnsurePanelBufferCapacity(U32 frame, U32 requiredPanels);
+	static void EnsureTextBufferCapacity(U32 frame, U32 requiredChars);
 
-	static constexpr U32 MaxPanels = 1000;
-	static constexpr U32 MaxCharacters = 1000;
+	static constexpr U32 InitialPanelCapacity = 2048;
+	static constexpr U32 InitialCharacterCapacity = 8192;
 	static constexpr F32 WindowBorderWidth = 2.0f;
 	static constexpr F32 RootFontSize = 16.0f;
+
+	static U32 panelBufferCapacity[MaxFramesInFlight];
+	static U32 textBufferCapacity[MaxFramesInFlight];
 
 	static U32 currentGlobalZ;
 
@@ -521,10 +964,13 @@ private:
 	static U32 hoveredEntity;
 	static U32 activeEntity;
 	static bool cursorChanged;
+	static bool navigationActive;
+	static F32 navRepeatTimer;
 
 	static Hashmap<String, Function<void()>> registeredActions;
+	static U32 actionDispatchDepth;
+	static Vector<String> deferredUnregisters;
 
-	friend class Editor;
 	friend class Nihility;
 	friend class Renderer;
 	STATIC_CLASS(UI);

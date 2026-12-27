@@ -3,383 +3,319 @@
 #include "Defines.hpp"
 
 #include "Platform/Memory.hpp"
+#include "Containers/Hash.hpp"
+#include "Containers/Array.hpp"
+#include "Containers/Vector.hpp"
+#include "Containers/Stack.hpp"
+#include "Containers/Queue.hpp"
+#include "Containers/Hashmap.hpp"
+#include "Containers/Hashset.hpp"
+#include "Containers/StringView.hpp"
+#include "Containers/String.hpp"
+#include "Containers/Path.hpp"
 
-#include "glm/glm.hpp"
+#include "Math/MathLib.hpp"
 
-#include <vector>
-#include <queue>
-#include <array>
-#include <stack>
-#include <unordered_map>
-#include <unordered_set>
-#include <string>
-#include <sstream>
-#include <format>
-#include <filesystem>
-#include <cuchar>
 #include <span>
 
-template <typename T> using Vector = std::vector<T, Allocator<T>>;
-template <typename T> using Queue = std::queue<T, std::deque<T, Allocator<T>>>;
-template <typename T> using Stack = std::stack<T, std::deque<T, Allocator<T>>>;
-template <typename T, U64 Size> using Array = std::array<T, Size>;
-template <typename K, typename V> using Hashmap = std::unordered_map<K, V, std::hash<K>, std::equal_to<K>, Allocator<std::pair<const K, V>>>;
-template <typename T> using Hashset = std::unordered_set<T, std::hash<T>, std::equal_to<T>, Allocator<T>>;
-
-using Path = std::filesystem::path;
-
-namespace Containers
+template <Character Ch>
+struct StringFormatter<Vector2, Ch>
 {
-	template <Character T> using StringBase = std::basic_string<T, std::char_traits<T>, Allocator<T>>;
-	template <Character T> using StringViewBase = std::basic_string_view<T>;
-
-	template<typename From>
-	StringBase<C32> ToUTF32(const StringViewBase<From>& input)
+	static void FormatTo(StringBase<Ch>& out, const Vector2& v, const FormatSpec&)
 	{
-		StringBase<C32> result;
-		result.reserve(input.size());
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<F32, Ch>::FormatTo(out, v.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, v.y, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
 
-		std::mbstate_t state{};
-		const C* ptr = reinterpret_cast<const C*>(input.data());
-		const C* end = ptr + (input.size() * sizeof(From));
+template <Character Ch>
+struct StringFormatter<Vector3, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Vector3& v, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<F32, Ch>::FormatTo(out, v.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, v.y, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, v.z, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
 
-		C32 c32;
-		while (ptr < end)
+template <Character Ch>
+struct StringFormatter<Vector4, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Vector4& v, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<F32, Ch>::FormatTo(out, v.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, v.y, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, v.z, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, v.w, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Vector2Int, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Vector2Int& v, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<I32, Ch>::FormatTo(out, v.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<I32, Ch>::FormatTo(out, v.y, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Vector3Int, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Vector3Int& v, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<I32, Ch>::FormatTo(out, v.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<I32, Ch>::FormatTo(out, v.y, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<I32, Ch>::FormatTo(out, v.z, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Vector4Int, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Vector4Int& v, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<I32, Ch>::FormatTo(out, v.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<I32, Ch>::FormatTo(out, v.y, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<I32, Ch>::FormatTo(out, v.z, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<I32, Ch>::FormatTo(out, v.w, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Vector2UInt, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Vector2UInt& v, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<U32, Ch>::FormatTo(out, v.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<U32, Ch>::FormatTo(out, v.y, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Vector3UInt, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Vector3UInt& v, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<U32, Ch>::FormatTo(out, v.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<U32, Ch>::FormatTo(out, v.y, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<U32, Ch>::FormatTo(out, v.z, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Vector4UInt, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Vector4UInt& v, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<U32, Ch>::FormatTo(out, v.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<U32, Ch>::FormatTo(out, v.y, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<U32, Ch>::FormatTo(out, v.z, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<U32, Ch>::FormatTo(out, v.w, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Quaternion2, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Quaternion2& q, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<F32, Ch>::FormatTo(out, q.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, q.y, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Quaternion3, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Quaternion3& q, const FormatSpec&)
+	{
+		out.Push(static_cast<Ch>('('));
+		StringFormatter<F32, Ch>::FormatTo(out, q.x, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, q.y, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, q.z, {});
+		out.Push(static_cast<Ch>(','));
+		out.Push(static_cast<Ch>(' '));
+		StringFormatter<F32, Ch>::FormatTo(out, q.w, {});
+		out.Push(static_cast<Ch>(')'));
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Hashing::Hash128, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Hashing::Hash128& h, const FormatSpec&)
+	{
+		C hex[33]{};
+		h.ToHex(hex);
+		for (U32 i = 0; i < 32; ++i) { out.Push(static_cast<Ch>(hex[i])); }
+	}
+};
+
+template <Character Ch>
+struct StringFormatter<Hashing::Hash256, Ch>
+{
+	static void FormatTo(StringBase<Ch>& out, const Hashing::Hash256& h, const FormatSpec&)
+	{
+		C hex[65]{};
+		h.ToHex(hex);
+		for (U32 i = 0; i < 64; ++i) { out.Push(static_cast<Ch>(hex[i])); }
+	}
+};
+
+namespace Hashing
+{
+	template <>
+	struct Hasher<Vector2Int>
+	{
+		NH_NODISCARD constexpr U64 operator()(const Vector2Int& v) const noexcept
 		{
-			U64 remaining = static_cast<U64>(end - ptr);
-			U64 rc = std::mbrtoc32(&c32, ptr, remaining, &state);
-			if (rc == (U64)-1 || rc == (U64)-2) { break; }
-
-			if (rc == 0)
-			{
-				result.push_back(0);
-				ptr += 1;
-				continue;
-			}
-
-			if (rc == (U64)-3)
-			{
-				result.push_back(c32);
-				continue;
-			}
-
-			result.push_back(c32);
-			ptr += rc;
+			return Spatial2D(v.x, v.y);
 		}
-		return result;
-	}
+	};
 
-	template<typename To>
-	StringBase<To> FromUTF32(const StringViewBase<C32>& input)
+	template <>
+	struct Hasher<Vector3Int>
 	{
-		StringBase<To> result;
-		result.reserve(input.size());
-
-		std::mbstate_t state{};
-		C buffer[MB_LEN_MAX];
-
-		for (C32 c32 : input)
+		NH_NODISCARD constexpr U64 operator()(const Vector3Int& v) const noexcept
 		{
-			U64 rc = std::c32rtomb(buffer, c32, &state);
-			if (rc != (U64)-1)
-			{
-				for (U64 i = 0; i < rc; ++i)
-				{
-					result.push_back(static_cast<To>(buffer[i]));
-				}
-			}
+			return Spatial3D(v.x, v.y, v.z);
 		}
-		return result;
-	}
+	};
 
-	template<typename From>
-	StringBase<C32> ToUTF32(const StringBase<From>& input)
+	template <>
+	struct Hasher<Vector4Int>
 	{
-		StringBase<C32> result;
-		mbstate_t state = mbstate_t();
-		result.reserve(input.size());
-
-		const C* ptr = reinterpret_cast<const C*>(input.data());
-		const C* end = ptr + (input.size() * sizeof(From));
-
-		C32 c32;
-		while (ptr < end)
+		NH_NODISCARD constexpr U64 operator()(const Vector4Int& v) const noexcept
 		{
-			U64 remaining = static_cast<U64>(end - ptr);
-			U64 rc = std::mbrtoc32(&c32, ptr, remaining, &state);
-			if (rc == (U64)-1 || rc == (U64)-2) { break; }
-
-			if (rc == 0)
-			{
-				ptr += 1;
-				continue;
-			}
-
-			if (rc == (U64)-3)
-			{
-				result.push_back(c32);
-				continue;
-			}
-
-			result.push_back(c32);
-			ptr += rc;
+			return Combine(Spatial3D(v.x, v.y, v.z), static_cast<U64>(static_cast<U32>(v.w)));
 		}
-		return result;
-	}
+	};
 
-	template<typename To>
-	StringBase<To> FromUTF32(const StringBase<C32>& input)
+	template <>
+	struct Hasher<Vector2UInt>
 	{
-		StringBase<To> result;
-		result.reserve(input.size());
-
-		std::mbstate_t state{};
-		C buffer[MB_LEN_MAX];
-
-		for (C32 c32 : input)
+		NH_NODISCARD constexpr U64 operator()(const Vector2UInt& v) const noexcept
 		{
-			U64 rc = std::c32rtomb(buffer, c32, &state);
-			if (rc != (U64)-1)
-			{
-				for (U64 i = 0; i < rc; ++i)
-				{
-					result.push_back(static_cast<To>(buffer[i]));
-				}
-			}
+			return Spatial2D(static_cast<I32>(v.x), static_cast<I32>(v.y));
 		}
-		return result;
-	}
-}
+	};
 
-using String = Containers::StringBase<C>;
-using String8 = Containers::StringBase<C8>;
-using String16 = Containers::StringBase<C16>;
-using String32 = Containers::StringBase<C32>;
-using WString = Containers::StringBase<CW>;
-using StringView = Containers::StringViewBase<C>;
-using StringView8 = Containers::StringViewBase<C8>;
-using StringView16 = Containers::StringViewBase<C16>;
-using StringView32 = Containers::StringViewBase<C32>;
-using WStringView = Containers::StringViewBase<CW>;
-
-template <Character Ch, typename... Args>
-static Containers::StringBase<Ch> Format(std::basic_format_string<Ch, std::type_identity_t<Args>...> fmt, Args&&... args)
-{
-	Containers::StringBase<Ch> result;
-	std::format_to(std::back_inserter(result), fmt, Forward<Args>(args)...);
-	return result;
-}
-
-template<U64 N>
-struct FixedString {
-	char data[N + 1]{};
-	static constexpr U64 size = N;
-
-	constexpr std::string_view view() const
+	template <>
+	struct Hasher<Vector3UInt>
 	{
-		return { data, N };
-	}
-};
-
-template <typename... Args>
-constexpr auto CreateFormatStr(Args&&... args)
-{
-	constexpr U64 count = sizeof...(Args);
-	FixedString<count * 2> result{};
-
-	for (U64 i = 0; i < count; ++i)
-	{
-		result.data[i * 2] = '{';
-		result.data[i * 2 + 1] = '}';
-	}
-
-	return result;
-}
-
-template<Character To, Character From>
-static Containers::StringBase<To> ConvertString(const Containers::StringBase<From>& input)
-{
-	if constexpr (IsSame<From, To>) { return input; }
-	else { return Containers::FromUTF32<To>(Containers::ToUTF32(input)); }
-}
-
-template<Character To>
-static Containers::StringBase<To> ConvertString(const StringView& input)
-{
-	if constexpr (IsSame<C, To>) { return Containers::StringBase<To>(input); }
-	else { return Containers::FromUTF32<To>(Containers::ToUTF32(input)); }
-}
-
-template<Character To>
-static Containers::StringBase<To> ConvertString(const StringView8& input)
-{
-	if constexpr (IsSame<C8, To>) { return Containers::StringBase<To>(input); }
-	else { return Containers::FromUTF32<To>(Containers::ToUTF32(input)); }
-}
-
-template<Character To>
-static Containers::StringBase<To> ConvertString(const StringView16& input)
-{
-	if constexpr (IsSame<C16, To>) { return Containers::StringBase<To>(input); }
-	else { return Containers::FromUTF32<To>(Containers::ToUTF32(input)); }
-}
-
-template<Character To>
-static Containers::StringBase<To> ConvertString(const StringView32& input)
-{
-	if constexpr (IsSame<C32, To>) { return Containers::StringBase<To>(input); }
-	else { return Containers::FromUTF32<To>(Containers::ToUTF32(input)); }
-}
-
-template<Character To>
-static Containers::StringBase<To> ConvertString(const WStringView& input)
-{
-	if constexpr (IsSame<CW, To>) { return Containers::StringBase<To>(input); }
-	else { return Containers::FromUTF32<To>(Containers::ToUTF32(input)); }
-}
-
-template<Character To, Character From>
-Containers::StringViewBase<To> ConvertView(Containers::StringViewBase<From> input)
-{
-	static To buffer[1024];
-	static std::span<To> outBuffer(buffer);
-	std::mbstate_t state{};
-	U64 outPos = 0;
-
-	const C* ptr = reinterpret_cast<const C*>(input.data());
-	const C* end = ptr + (input.size() * sizeof(From));
-
-	while (ptr < end && outPos < outBuffer.size())
-	{
-		C32 c32;
-		U64 readRc = std::mbrtoc32(&c32, ptr, end - ptr, &state);
-
-		if (readRc == (U64)-1 || readRc == (U64)-2) { break; }
-
-		if (readRc == 0) { ptr += 1; continue; }
-
-		C tempBuf[MB_LEN_MAX];
-		std::mbstate_t out_state{};
-		U64 writeRc = std::c32rtomb(tempBuf, c32, &out_state);
-
-		if (writeRc != (U64)-1)
+		NH_NODISCARD constexpr U64 operator()(const Vector3UInt& v) const noexcept
 		{
-			for (U64 i = 0; i < writeRc && outPos < outBuffer.size(); ++i)
-			{
-				outBuffer[outPos++] = static_cast<To>(tempBuf[i]);
-			}
+			return Spatial3D(static_cast<I32>(v.x), static_cast<I32>(v.y), static_cast<I32>(v.z));
 		}
-		ptr += readRc;
-	}
+	};
 
-	if (outPos < outBuffer.size())
+	template <>
+	struct Hasher<Vector4UInt>
 	{
-		outBuffer[outPos] = static_cast<To>(0);
-	}
-
-	return Containers::StringViewBase<To>(outBuffer.data(), outPos);
-}
-
-template<Character To, Character From>
-Containers::StringViewBase<To> ConvertToView(Containers::StringBase<From> input)
-{
-	static To buffer[1024];
-	static std::span<To> outBuffer(buffer);
-	std::mbstate_t state{};
-	U64 outPos = 0;
-
-	const C* ptr = reinterpret_cast<const C*>(input.data());
-	const C* end = ptr + (input.size() * sizeof(From));
-
-	while (ptr < end && outPos < outBuffer.size())
-	{
-		C32 c32;
-		U64 readRc = std::mbrtoc32(&c32, ptr, end - ptr, &state);
-
-		if (readRc == (U64)-1 || readRc == (U64)-2) { break; }
-
-		if (readRc == 0) { ptr += 1; continue; }
-
-		C tempBuf[MB_LEN_MAX];
-		std::mbstate_t outState{};
-		U64 writeRc = std::c32rtomb(tempBuf, c32, &outState);
-
-		if (writeRc != (U64)-1)
+		NH_NODISCARD constexpr U64 operator()(const Vector4UInt& v) const noexcept
 		{
-			for (U64 i = 0; i < writeRc && outPos < outBuffer.size(); ++i)
-			{
-				outBuffer[outPos++] = static_cast<To>(tempBuf[i]);
-			}
+			return Combine(Spatial3D(static_cast<I32>(v.x), static_cast<I32>(v.y), static_cast<I32>(v.z)), static_cast<U64>(v.w));
 		}
-		ptr += readRc;
-	}
+	};
 
-	return Containers::StringViewBase<To>(outBuffer.data(), outPos);
+	template <>
+	struct Hasher<Vector2>
+	{
+		NH_NODISCARD constexpr U64 operator()(const Vector2& v) const noexcept
+		{
+			const U32 bx = (v.x == 0.0f) ? 0u : TypePun<U32>(v.x);
+			const U32 by = (v.y == 0.0f) ? 0u : TypePun<U32>(v.y);
+			return Spatial2D(static_cast<I32>(bx), static_cast<I32>(by));
+		}
+	};
+
+	template <>
+	struct Hasher<Vector3>
+	{
+		NH_NODISCARD constexpr U64 operator()(const Vector3& v) const noexcept
+		{
+			const U32 bx = (v.x == 0.0f) ? 0u : TypePun<U32>(v.x);
+			const U32 by = (v.y == 0.0f) ? 0u : TypePun<U32>(v.y);
+			const U32 bz = (v.z == 0.0f) ? 0u : TypePun<U32>(v.z);
+			return Spatial3D(static_cast<I32>(bx), static_cast<I32>(by), static_cast<I32>(bz));
+		}
+	};
+
+	template <>
+	struct Hasher<Vector4>
+	{
+		NH_NODISCARD constexpr U64 operator()(const Vector4& v) const noexcept
+		{
+			const U32 bx = (v.x == 0.0f) ? 0u : TypePun<U32>(v.x);
+			const U32 by = (v.y == 0.0f) ? 0u : TypePun<U32>(v.y);
+			const U32 bz = (v.z == 0.0f) ? 0u : TypePun<U32>(v.z);
+			const U32 bw = (v.w == 0.0f) ? 0u : TypePun<U32>(v.w);
+			return Combine(Spatial3D(static_cast<I32>(bx), static_cast<I32>(by), static_cast<I32>(bz)), static_cast<U64>(bw));
+		}
+	};
 }
-
-//----- CUSTOM FORMATS -----
-
-template <>
-struct std::formatter<String8> : std::formatter<std::string_view> {
-	auto format(const String8& s, std::format_context& ctx) const
-	{
-		StringView view{ reinterpret_cast<const C*>(s.data()), s.size() };
-		return std::formatter<std::string_view>::format(view, ctx);
-	}
-};
-
-template <>
-struct std::formatter<String16> : std::formatter<std::string_view> {
-	auto format(const String16& s, std::format_context& ctx) const
-	{
-		return std::formatter<std::string_view>::format(ConvertToView<C>(s), ctx);
-	}
-};
-
-template <>
-struct std::formatter<String32> : std::formatter<std::string_view> {
-	auto format(const String32& s, std::format_context& ctx) const
-	{
-		return std::formatter<std::string_view>::format(ConvertToView<C>(s), ctx);
-	}
-};
-
-template <>
-struct std::formatter<WString> : std::formatter<std::string_view> {
-	auto format(const WString& s, std::format_context& ctx) const
-	{
-		return std::formatter<std::string_view>::format(ConvertToView<C>(s), ctx);
-	}
-};
-
-template <>
-struct std::formatter<Path> : std::formatter<std::string_view> {
-	auto format(const Path& p, std::format_context& ctx) const
-	{
-		return std::formatter<std::string_view>::format(ConvertToView<C>(p.string<C, std::char_traits<C>, Allocator<C>>()), ctx);
-	}
-};
-
-template <>
-struct std::formatter<glm::vec2> : std::formatter<std::string_view> {
-	auto format(glm::vec2 v, std::format_context& ctx) const
-	{
-		return std::format_to(ctx.out(), "({0}, {1})", v.x, v.y);
-	}
-};
-
-template <>
-struct std::formatter<glm::vec3> : std::formatter<std::string_view> {
-	auto format(glm::vec3 v, std::format_context& ctx) const
-	{
-		return std::format_to(ctx.out(), "({0}, {1}, {2})", v.x, v.y, v.z);
-	}
-};
-
-template <>
-struct std::formatter<glm::vec4> : std::formatter<std::string_view> {
-	auto format(glm::vec4 v, std::format_context& ctx) const
-	{
-		return std::format_to(ctx.out(), "({0}, {1}, {2}, {3})", v.x, v.y, v.z, v.w);
-	}
-};

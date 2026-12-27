@@ -3,83 +3,126 @@
 #include "Platform/Platform.hpp"
 #include "Platform/Input.hpp"
 #include "Platform/Audio.hpp"
+#include "Platform/DiscordRPC.hpp"
 #include "Core/Time.hpp"
 #include "Core/File.hpp"
 #include "Core/Logger.hpp"
 #include "Core/Settings.hpp"
+#include "Core/SaveSystem.hpp"
+#include "Core/Events.hpp"
 #include "Physics/Physics.hpp"
 #include "Physics/Tilemap.hpp"
 #include "Resources/Resources.hpp"
 #include "Resources/Texture.hpp"
 #include "Resources/Scene.hpp"
+#include "Resources/Animation.hpp"
 #include "Rendering/UI.hpp"
-#include "Rendering/Editor.hpp"
+#include "Rendering/UILanguage.hpp"
 #include "Rendering/Renderer.hpp"
+#include "Rendering/Particles.hpp"
 #include "Components/Registry.hpp"
 #include "Components/Components.hpp"
+#include "Projects/ProjectManager.hpp"
+#include "Projects/Project.hpp"
 
-#define GLM_FORCE_DEPTH_ZERO_TO_ONE
-#include "glm/glm.hpp"
-#include "glm/gtc/random.hpp"
 
 #include <clocale>
+#include <thread>
+#include <chrono>
 
 enki::TaskScheduler Nihility::scheduler;
+EngineLaunchConfig Nihility::config;
 
-GameInfo Nihility::info;
+bool Nihility::IsEditorMode() { return config.editorMode; }
+const EngineEditorHooks& Nihility::EditorHooks() { return config.editorHooks; }
 
-void Nihility::Initialize(GameInfo& gameInfo)
+int Nihility::Run(const EngineLaunchConfig& launchConfig)
 {
 	std::setlocale(LC_ALL, ".UTF8");
 
-	info = std::move(gameInfo);
-
+	config = launchConfig;
 	scheduler.Initialize();
+
+	bool fileIOStarted = false;
+	auto FailBoot = [&]() -> int
+	{
+		if (fileIOStarted) { FileIO::Shutdown(); }
+		scheduler.WaitforAllAndShutdown();
+		return 1;
+	};
+
+	if (!Time::Initialize()) { return FailBoot(); }
+	if (!Logger::Initialize()) { return FailBoot(); }
+	Profiler::Initialize();
+	if (!Events::Initialize()) { return FailBoot(); }
+
+	const bool useEditor = config.editorMode;
+
+	String userAppName = useEditor
+		? String("Nihility")
+		: ConvertString<C>(config.applicationName);
+
+	if (!FileIO::Initialize(userAppName, config.engineRootOverride)) { return FailBoot(); }
+	fileIOStarted = true;
+
+	if (!Settings::Initialize()) { return FailBoot(); }
+	if (!Input::Initialize()) { return FailBoot(); }
+	if (!Platform::Initialize(config.applicationName)) { return FailBoot(); }
+	Platform::SetAcceptFileDrops(useEditor);
+	if (!Audio::Initialize()) { return FailBoot(); }
+	if (!Renderer::Initialize(ConvertString<C>(config.applicationName), config.versionNumber)) { return FailBoot(); }
+	if (!Resources::Initialize()) { return FailBoot(); }
+	if (!Registry::Initialize()) { return FailBoot(); }
+	if (!UI::Initialize()) { return FailBoot(); }
+	if (!Physics::Initialize()) { return FailBoot(); }
+	if (!AnimationSystem::Initialize()) { return FailBoot(); }
+	if (!ParticleSystem::Initialize()) { return FailBoot(); }
+	if (!Tilemap::Initialize()) { return FailBoot(); }
+
+	if (useEditor)
+	{
+		DiscordRPC::Initialize(DiscordRPC::EngineAppId, DiscordRPC::EnginePublicKey);
+		SceneManager::state = EngineState::ProjectHub;
+		if (config.editorHooks.onInitialize) { config.editorHooks.onInitialize(); }
+	}
+
+	Registry::LockEngineComponents();
+	Events::LockEngineSubscribers();
+	if (!Registry::CompileComponentGraph()) { return FailBoot(); }
+
+	if (useEditor)
+	{
+		if (!config.startupProjectPath.Empty())
+		{
+			ProjectManager::Open(config.startupProjectPath);
+		}
+	}
+	else
+	{
+		const bool opened = !config.startupProjectPath.Empty()
+			? ProjectManager::Open(config.startupProjectPath)
+			: ProjectManager::OpenBundled();
+
+		if (!opened)
+		{
+			Shutdown();
+			return 1;
+		}
+	}
+
 	bool render = true;
-
-	if (!Time::Initialize()) { return; }
-	if (!Logger::Initialize()) { return; }
-	if (!FileIO::Initialize()) { return; }
-	if (!Settings::Initialize()) { return; }
-	if (!Input::Initialize()) { return; }
-	if (!Platform::Initialize(info.applicationName)) { return; }
-	if (!Audio::Initialize()) { return; }
-	if (!Renderer::Initialize(ConvertView<C>(info.applicationName), info.versionNumber)) { return; }
-	if (!Resources::Initialize()) { return; }
-	if (!Registry::Initialize()) { return; }
-	if (!UI::Initialize()) { return; }
-	if (!Physics::Initialize()) { return; }
-	if (!Tilemap::Initialize()) { return; }
-
-#ifdef NH_DEBUG
-	SceneManager::state = EngineState::Editor;
-	Editor::Initialize();
-#else
-	info.InitializeGame();
-#endif
-
-	if (!Registry::CompileComponentGraph()) { return; }
-
-#ifdef NH_DEBUG
-	Entity FPSEntity = UI::CreateText({ {}, {}, { 1.0f, 0.0f } }, "0", 25.0f, false, false, { 0.0f, 1.0f, 0.0f, 1.0f });
-	FPSEntity.AddComponent<NoSerialization>();
-#endif
-
 	while (Platform::running)
 	{
 		render = true;
 
 		Time::Update();
-#ifdef NH_DEBUG
-		FPSEntity.GetComponent<UIText>().text = std::to_string(Time::FrameRate());
-#endif
-		Platform::Update();
-		Input::Update();
+		Profiler::BeginCPUFrame();
 
-		if (Input::OnButtonDown(ButtonCode::Escape))
 		{
-			Platform::Close();
-			break;
+			NH_PROFILE_CPU_SCOPE("Platform & Input", ProfilerColors::Turquoise);
+			Platform::Update();
+			Input::Update();
+			Profiler::UpdateInput();
 		}
 
 		if (Input::OnButtonDown(ButtonCode::F11))
@@ -87,71 +130,146 @@ void Nihility::Initialize(GameInfo& gameInfo)
 			Platform::SetFullscreen(!Settings::Fullscreen());
 		}
 
-		if (!Platform::minimised)
 		{
+			NH_PROFILE_CPU_SCOPE("HotReload & Transitions", ProfilerColors::Silver);
+			ProjectManager::ProcessPendingTransition();
+			if (useEditor && config.editorHooks.onProcessPendingTransition)
+			{
+				config.editorHooks.onProcessPendingTransition();
+			}
+			SceneManager::ProcessPendingTransition();
+			if (SceneManager::state == EngineState::Playing ||
+				(SceneManager::state == EngineState::Editor && SceneManager::IsTransitioning()))
+			{
+				SceneManager::UpdateTransition(static_cast<F32>(Time::UnscaledDeltaTime()));
+			}
+
+			Shader::PollHotReload(0.25);
+			UILayout::PollHotReload(0.25);
+		}
+
+		const bool isMinimised = Platform::Minimised();
+		render = false;
+		if (!isMinimised)
+		{
+			NH_PROFILE_CPU_SCOPE("Render BeginFrame", ProfilerColors::SunFlower);
 			render = Renderer::BeginFrame();
 		}
 
-#ifdef NH_DEBUG
-		if (SceneManager::state == EngineState::Editor)
+		if (useEditor && config.editorHooks.onUpdate)
 		{
-			Editor::Update();
+			NH_PROFILE_CPU_SCOPE("Editor Update", ProfilerColors::Amethyst);
+			config.editorHooks.onUpdate();
 		}
-		else if (SceneManager::state == EngineState::Playing)
+
+		if (SceneManager::state == EngineState::Playing)
 		{
-			SceneManager::Update();
+			if (!SceneManager::ShouldPauseForTransition())
+			{
+				SaveSystem::AccumulatePlayTime(Time::DeltaTime());
+				Time::AccumulateFixedTime(Time::DeltaTime());
+				if (Time::ConsumeFixedStep())
+				{
+					NH_PROFILE_CPU_SCOPE("Fixed Update", ProfilerColors::Carrot);
+					do
+					{
+						Input::BeginFixedStep();
+						Registry::FixedUpdate();
+						SceneManager::FixedUpdate((F32)Time::FixedDeltaTime());
+						Input::EndFixedStep();
+					} while (Time::ConsumeFixedStep());
+				}
+
+				{
+					NH_PROFILE_CPU_SCOPE("Game Logic", ProfilerColors::Emerald);
+					ProjectManager::UpdateGameModule();
+					SceneManager::Update();
+				}
+			}
+			else
+			{
+				Time::ResetFixedAccumulator();
+				Input::ClearFixedLatches();
+			}
 		}
 		else if (SceneManager::state == EngineState::Paused)
 		{
-
+			Input::ClearFixedLatches();
+			//TODO: Pause UI / step controls
 		}
-#else
-		info.RunGame();
-		SceneManager::Update();
-#endif
-		Registry::Update();
-		Audio::Update();
-
-		if (!Platform::minimised && render)
+		else
 		{
+			Time::ResetFixedAccumulator();
+			Input::ClearFixedLatches();
+		}
+
+		{
+			NH_PROFILE_CPU_SCOPE("Registry Update", ProfilerColors::PeterRiver);
+			Registry::Update();
+		}
+
+		{
+			NH_PROFILE_CPU_SCOPE("Events & Audio", ProfilerColors::Wisteria);
+			Events::Flush();
+			Audio::Update();
+			DiscordRPC::Update();
+		}
+
+		if (render)
+		{
+			NH_PROFILE_CPU_SCOPE("Render EndFrame", ProfilerColors::Alizarin);
 			Renderer::EndFrame();
 		}
 
-		F64 remainingFrameTime = Settings::TargetFrametime() - Time::FrameUpTime();
-		I64 remainingUS = (I64)(remainingFrameTime * 1000000.0);
+		Profiler::EndCPUFrame();
 
-		while (remainingUS > 0)
+		const F64 targetFrameTime = Settings::TargetFrametime();
+		if (targetFrameTime > 0.0)
 		{
-			_mm_pause();
-
-			remainingFrameTime = Settings::TargetFrametime() - Time::FrameUpTime();
-			remainingUS = (I64)(remainingFrameTime * 1000000.0);
+			F64 remainingFrameTime = targetFrameTime - Time::FrameUpTime();
+			while (remainingFrameTime > 0.003)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				remainingFrameTime = targetFrameTime - Time::FrameUpTime();
+			}
+			while (remainingFrameTime > 0.0)
+			{
+				_mm_pause();
+				remainingFrameTime = targetFrameTime - Time::FrameUpTime();
+			}
 		}
 	}
 
 	Shutdown();
+	return 0;
 }
 
 void Nihility::Shutdown()
 {
+	ProjectManager::CloseProject();
+
 	Renderer::Stop();
 
-#ifdef NH_DEBUG
-	Editor::Shutdown();
-#else
-	info.ShutdownGame();
-#endif
+	if (config.editorMode && config.editorHooks.onShutdown)
+	{
+		config.editorHooks.onShutdown();
+	}
 
 	Tilemap::Shutdown();
+	ParticleSystem::Shutdown();
+	AnimationSystem::Shutdown();
 	Physics::Shutdown();
 	UI::Shutdown();
 	Registry::Shutdown();
 	Resources::Shutdown();
 	Audio::Shutdown();
+	DiscordRPC::Shutdown();
 	Renderer::Shutdown();
+	Profiler::Shutdown();
 	Platform::Shutdown();
 	Input::Shutdown();
 	Settings::Shutdown();
+	Events::Shutdown();
 	FileIO::Shutdown();
 	Logger::Shutdown();
 	Memory::Shutdown();

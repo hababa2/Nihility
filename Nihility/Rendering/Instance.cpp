@@ -34,7 +34,7 @@ bool Instance::Create(const StringView& name, U32 version)
 	VkApplicationInfo applicationInfo{
 		.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
 		.pNext = nullptr,
-		.pApplicationName = name.data(),
+		.pApplicationName = name.Data(),
 		.applicationVersion = version,
 		.pEngineName = "Nihility",
 		.engineVersion = VK_MAKE_VERSION(0, 0, 4),
@@ -46,16 +46,16 @@ bool Instance::Create(const StringView& name, U32 version)
 	Vector<const C*> extensions;
 	Vector<const C*> layers;
 
-	extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+	extensions.Push(VK_KHR_SURFACE_EXTENSION_NAME);
 #ifdef NH_PLATFORM_WINDOWS
-	extensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME); //TODO: Other platforms
+	extensions.Push(VK_KHR_WIN32_SURFACE_EXTENSION_NAME); //TODO: Other platforms
 #endif
 
 	void* pNext = nullptr;
 
 #ifdef NH_DEBUG
-	extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-	layers.push_back("VK_LAYER_KHRONOS_validation");
+	extensions.Push(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+	layers.Push("VK_LAYER_KHRONOS_validation");
 
 	VkDebugUtilsMessengerCreateInfoEXT messengerInfo = { VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
 	messengerInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
@@ -74,13 +74,13 @@ bool Instance::Create(const StringView& name, U32 version)
 	pNext = &messengerInfo;
 
 	Vector<VkValidationFeatureEnableEXT> validationFeatures;
-	validationFeatures.push_back(VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT);
-	validationFeatures.push_back(VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT);
+	validationFeatures.Push(VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT);
+	validationFeatures.Push(VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT);
 
 	VkValidationFeaturesEXT features = { VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT };
 	features.pNext = nullptr;
-	features.enabledValidationFeatureCount = (U32)validationFeatures.size();
-	features.pEnabledValidationFeatures = validationFeatures.data();
+	features.enabledValidationFeatureCount = (U32)validationFeatures.Size();
+	features.pEnabledValidationFeatures = validationFeatures.Data();
 	features.disabledValidationFeatureCount = 0;
 	features.pDisabledValidationFeatures = nullptr;
 	messengerInfo.pNext = &features;
@@ -91,10 +91,10 @@ bool Instance::Create(const StringView& name, U32 version)
 		.pNext = pNext,
 		.flags = 0,
 		.pApplicationInfo = &applicationInfo,
-		.enabledLayerCount = (U32)layers.size(),
-		.ppEnabledLayerNames = layers.data(),
-		.enabledExtensionCount = (U32)extensions.size(),
-		.ppEnabledExtensionNames = extensions.data()
+		.enabledLayerCount = (U32)layers.Size(),
+		.ppEnabledLayerNames = layers.Data(),
+		.enabledExtensionCount = (U32)extensions.Size(),
+		.ppEnabledExtensionNames = extensions.Data()
 	};
 
 	VkValidateFR(vkCreateInstance(&instanceInfo, nullptr, &vkInstance));

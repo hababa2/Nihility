@@ -45,7 +45,7 @@ private:
 public:
 	const String& Name() { return name; }
 	const std::shared_ptr<Texture> GetTexture() { return texture; }
-	const U32& TextureId() { return texture->Id(); }
+	const U32& TextureIndex() { return texture->BindlessIndex(); }
 	const F32& Scale() { return scale; }
 	const U32& GlyphSize() { return glyphSize; }
 	const Glyph& GetGlyph(C codePoint) { return glyphs[codePoint]; }

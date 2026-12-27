@@ -1,22 +1,26 @@
 #include "DataWriter.hpp"
 
+#include <cstring>
+
 void DataWriter::Write(const void* data, U64 size)
 {
-	const U8* bytes = (const U8*)&data;
-	buffer.insert(buffer.end(), bytes, bytes + size);
+	if (!data || size == 0) { return; }
+	U64 oldSize = buffer.Size();
+	buffer.Resize(oldSize + size);
+	std::memcpy(buffer.Data() + oldSize, data, size);
 }
 
 void DataWriter::Append(const DataWriter& other)
 {
-	buffer.insert(buffer.end(), other.buffer.begin(), other.buffer.end());
+	buffer.Merge(other.buffer);
 }
 
 const U8* DataWriter::Data() const
 {
-	return buffer.data();
+	return buffer.Data();
 }
 
 U64 DataWriter::Size() const
 {
-	return buffer.size();
+	return buffer.Size();
 }

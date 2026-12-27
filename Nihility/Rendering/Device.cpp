@@ -15,7 +15,7 @@ bool Device::Create()
 
 	Vector<VkDeviceQueueCreateInfo> queueCreateInfos;
 
-	queueCreateInfos.push_back({
+	queueCreateInfos.Push({
 		.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
 		.pNext = nullptr,
 		.flags = 0,
@@ -26,7 +26,7 @@ bool Device::Create()
 
 	if (physicalDevice.graphicsQueueIndex != U32_MAX && physicalDevice.graphicsQueueIndex != physicalDevice.presentQueueIndex)
 	{
-		queueCreateInfos.push_back({
+		queueCreateInfos.Push({
 			.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
 			.pNext = nullptr,
 			.flags = 0,
@@ -39,7 +39,7 @@ bool Device::Create()
 	if (physicalDevice.computeQueueIndex != U32_MAX && physicalDevice.computeQueueIndex != physicalDevice.graphicsQueueIndex
 		&& physicalDevice.computeQueueIndex != physicalDevice.presentQueueIndex)
 	{
-		queueCreateInfos.push_back({
+		queueCreateInfos.Push({
 			.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
 			.pNext = nullptr,
 			.flags = 0,
@@ -52,7 +52,7 @@ bool Device::Create()
 	if (physicalDevice.transferQueueIndex != U32_MAX && physicalDevice.transferQueueIndex != physicalDevice.computeQueueIndex &&
 		physicalDevice.transferQueueIndex != physicalDevice.graphicsQueueIndex && physicalDevice.transferQueueIndex != physicalDevice.presentQueueIndex)
 	{
-		queueCreateInfos.push_back({
+		queueCreateInfos.Push({
 			.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
 			.pNext = nullptr,
 			.flags = 0,
@@ -61,6 +61,11 @@ bool Device::Create()
 			.pQueuePriorities = priorities
 			});
 	}
+
+	VkPhysicalDeviceVulkan12Features supported12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+	VkPhysicalDeviceFeatures2 supportedFeatures2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &supported12 };
+	vkGetPhysicalDeviceFeatures2(physicalDevice, &supportedFeatures2);
+	const VkPhysicalDeviceFeatures& supportedFeatures = supportedFeatures2.features;
 
 	VkPhysicalDeviceFeatures features{
 		.robustBufferAccess = VK_FALSE,
@@ -85,7 +90,7 @@ bool Device::Create()
 		.samplerAnisotropy = VK_TRUE,
 		.textureCompressionETC2 = VK_FALSE,
 		.textureCompressionASTC_LDR = VK_FALSE,
-		.textureCompressionBC = VK_FALSE,
+		.textureCompressionBC = supportedFeatures.textureCompressionBC,
 		.occlusionQueryPrecise = VK_FALSE,
 		.pipelineStatisticsQuery = VK_TRUE,
 		.vertexPipelineStoresAndAtomics = VK_FALSE,
@@ -97,7 +102,7 @@ bool Device::Create()
 		.shaderStorageImageReadWithoutFormat = VK_FALSE,
 		.shaderStorageImageWriteWithoutFormat = VK_FALSE,
 		.shaderUniformBufferArrayDynamicIndexing = VK_FALSE,
-		.shaderSampledImageArrayDynamicIndexing = VK_FALSE,
+		.shaderSampledImageArrayDynamicIndexing = supportedFeatures.shaderSampledImageArrayDynamicIndexing,
 		.shaderStorageBufferArrayDynamicIndexing = VK_FALSE,
 		.shaderStorageImageArrayDynamicIndexing = VK_FALSE,
 		.shaderClipDistance = VK_FALSE,
@@ -146,7 +151,7 @@ bool Device::Create()
 	VkPhysicalDeviceVulkan12Features features12{
 		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
 		.pNext = &features11,
-		.samplerMirrorClampToEdge = VK_FALSE,
+		.samplerMirrorClampToEdge = supported12.samplerMirrorClampToEdge,
 		.drawIndirectCount = VK_TRUE,
 		.storageBuffer8BitAccess = VK_TRUE,
 		.uniformAndStorageBuffer8BitAccess = VK_TRUE,
@@ -155,7 +160,7 @@ bool Device::Create()
 		.shaderSharedInt64Atomics = VK_FALSE,
 		.shaderFloat16 = VK_TRUE,
 		.shaderInt8 = VK_TRUE,
-		.descriptorIndexing = VK_FALSE,
+		.descriptorIndexing = VK_TRUE,
 		.shaderInputAttachmentArrayDynamicIndexing = VK_FALSE,
 		.shaderUniformTexelBufferArrayDynamicIndexing = VK_FALSE,
 		.shaderStorageTexelBufferArrayDynamicIndexing = VK_FALSE,
@@ -172,7 +177,7 @@ bool Device::Create()
 		.descriptorBindingStorageBufferUpdateAfterBind = VK_FALSE,
 		.descriptorBindingUniformTexelBufferUpdateAfterBind = VK_FALSE,
 		.descriptorBindingStorageTexelBufferUpdateAfterBind = VK_FALSE,
-		.descriptorBindingUpdateUnusedWhilePending = VK_FALSE,
+		.descriptorBindingUpdateUnusedWhilePending = supported12.descriptorBindingUpdateUnusedWhilePending,
 		.descriptorBindingPartiallyBound = VK_TRUE,
 		.descriptorBindingVariableDescriptorCount = VK_FALSE,
 		.runtimeDescriptorArray = VK_TRUE,
@@ -203,7 +208,7 @@ bool Device::Create()
 		.descriptorBindingInlineUniformBlockUpdateAfterBind = VK_FALSE,
 		.pipelineCreationCacheControl = VK_FALSE,
 		.privateData = VK_FALSE,
-		.shaderDemoteToHelperInvocation = VK_FALSE,
+		.shaderDemoteToHelperInvocation = VK_TRUE,
 		.shaderTerminateInvocation = VK_FALSE,
 		.subgroupSizeControl = VK_FALSE,
 		.computeFullSubgroups = VK_FALSE,
@@ -228,12 +233,12 @@ bool Device::Create()
 		.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
 		.pNext = &derivativesFeatures,
 		.flags = 0,
-		.queueCreateInfoCount = (U32)queueCreateInfos.size(),
-		.pQueueCreateInfos = queueCreateInfos.data(),
+		.queueCreateInfoCount = (U32)queueCreateInfos.Size(),
+		.pQueueCreateInfos = queueCreateInfos.Data(),
 		.enabledLayerCount = 0,
 		.ppEnabledLayerNames = nullptr,
-		.enabledExtensionCount = (U32)extensionsToEnable.size(),
-		.ppEnabledExtensionNames = extensionsToEnable.data(),
+		.enabledExtensionCount = (U32)extensionsToEnable.Size(),
+		.ppEnabledExtensionNames = extensionsToEnable.Data(),
 		.pEnabledFeatures = nullptr
 	};
 
@@ -282,9 +287,9 @@ bool Device::SelectPhysicalDevice()
 	U32 physicalDeviceCount;
 	VkValidateFR(vkEnumeratePhysicalDevices(Renderer::instance, &physicalDeviceCount, nullptr));
 	Vector<VkPhysicalDevice> vkPhysicalDevices(physicalDeviceCount, {});
-	VkValidateFR(vkEnumeratePhysicalDevices(Renderer::instance, &physicalDeviceCount, vkPhysicalDevices.data()));
+	VkValidateFR(vkEnumeratePhysicalDevices(Renderer::instance, &physicalDeviceCount, vkPhysicalDevices.Data()));
 
-	if (vkPhysicalDevices.size() == 0)
+	if (vkPhysicalDevices.Size() == 0)
 	{
 		Logger::Fatal("Failed To Find A Valid Physical Device!");
 		return false;
@@ -297,12 +302,12 @@ bool Device::SelectPhysicalDevice()
 		PhysicalDevice physicalDevice(vkPhysicalDevice, vkSurface);
 		if (physicalDevice.suitable)
 		{
-			if (best == U32_MAX && physicalDevice.discrete) { best = (U32)physicalDevices.size(); }
-			physicalDevices.push_back(Move(physicalDevice));
+			if (best == U32_MAX && physicalDevice.discrete) { best = (U32)physicalDevices.Size(); }
+			physicalDevices.Push(Move(physicalDevice));
 		}
 	}
 
-	if (physicalDevices.size() == 0)
+	if (physicalDevices.Size() == 0)
 	{
 		Logger::Fatal("Failed To Find A Valid Physical Device!");
 		return false;

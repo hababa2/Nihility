@@ -41,6 +41,8 @@ private:
 
 	PhysicalDeviceFeature features;
 	U32 maxSampleCount;
+	F32 timestampPeriod = 0.0f;
+	U32 graphicsTimestampValidBits = 0;
 	bool suitable;
 	bool discrete;
 

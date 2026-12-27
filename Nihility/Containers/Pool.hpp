@@ -1,9 +1,9 @@
 #pragma once
 
 #include "Defines.hpp"
+#include "Containers/Array.hpp"
 
 #include <atomic>
-#include <array>
 #include <new>
 #include <cstddef>
 
@@ -16,7 +16,7 @@ private:
 		alignas(T) U8 data[sizeof(T)];
 	};
 
-	std::array<Slot, PoolSize> slots;
+	Array<Slot, PoolSize> slots;
 
 public:
 	LockFreePool() = default;
@@ -44,7 +44,7 @@ public:
 	{
 		if (!ptr) { return; }
 
-		U64 offset = reinterpret_cast<U8*>(ptr) - reinterpret_cast<U8*>(slots.data());
+		U64 offset = reinterpret_cast<U8*>(ptr) - reinterpret_cast<U8*>(slots.Data());
 		U64 index = offset / sizeof(Slot);
 
 		ptr->~T();

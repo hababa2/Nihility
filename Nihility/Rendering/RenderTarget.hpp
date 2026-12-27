@@ -4,6 +4,7 @@
 
 #include "Resources/Texture.hpp"
 
+
 enum VkFormat;
 struct VmaAllocation_T;
 struct VkCommandBuffer_T;
@@ -21,8 +22,11 @@ public:
 	void TransitionToStorage(VkCommandBuffer_T* commandBuffer) const;
 	void TransitionToSampled(VkCommandBuffer_T* commandBuffer) const;
 
-	void StartRender(VkCommandBuffer_T* commandBuffer) const;
+	void StartRender(VkCommandBuffer_T* commandBuffer, Vector4 clearColor = { 0.0f, 0.0f, 0.0f, 1.0f }) const;
 	void EndRender(VkCommandBuffer_T* commandBuffer) const;
+
+	static void StartRenderMRT(VkCommandBuffer_T* commandBuffer, const RenderTarget& albedo, const RenderTarget& normal);
+	static void EndRenderMRT(VkCommandBuffer_T* commandBuffer, const RenderTarget& albedo, const RenderTarget& normal);
 
 	U32 Width() const;
 	U32 Height() const;

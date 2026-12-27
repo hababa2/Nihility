@@ -106,7 +106,7 @@ typedef char16_t C16;			//16-bit unicode character
 typedef wchar_t CW;				//Platform defined wide character, WINDOWS: 16-bit, OTHER: 32-bit
 typedef char32_t C32;			//32-bit unicode character
 
-typedef std::nullptr_t NullPointer; //Nullptr type
+typedef decltype(nullptr) NullPointer; //Nullptr type
 
 static constexpr inline U64 U64_MAX = static_cast<U64>(0xFFFFFFFFFFFFFFFFUi64);	//Maximum value of an unsigned 64-bit integer
 static constexpr inline U64 U64_MIN = static_cast<U64>(0x0000000000000000Ui64);	//Minimum value of an unsigned 64-bit integer
@@ -144,100 +144,6 @@ template<class Type, U64 Count> constexpr U64 CountOf(Type(&)[Count]) { return C
 /// </summary>
 /// <returns>The count of elements</returns>
 template<class Type, U32 Count> constexpr U32 CountOf32(Type(&)[Count]) { return Count; }
-
-/// <summary>
-/// Creates a hash for a string literal at compile-time
-/// </summary>
-/// <param name="str:">The string literal</param>
-/// <param name="length:">The length of the string</param>
-/// <returns>The hash</returns>
-template<typename Ch>
-static constexpr U64 Hash(const Ch* str, U64 length)
-{
-	U64 hash = 5381;
-	U64 i = 0;
-
-	for (i = 0; i < length; ++str, ++i)
-	{
-		hash = ((hash << 5) + hash) + (*str);
-	}
-
-	return hash;
-}
-
-/// <summary>
-/// Creates a hash for a string literal at compile-time, case insensitive
-/// </summary>
-/// <param name="str:">The string literal</param>
-/// <param name="length:">The length of the string</param>
-/// <returns>The hash</returns>
-template<typename Ch>
-static constexpr U64 HashCI(const Ch* str, U64 length)
-{
-	U64 hash = 5381;
-	U64 i = 0;
-
-	for (i = 0; i < length; ++str, ++i)
-	{
-		Ch c = *str;
-		if (c > 64 && c < 91) { c += 32; }
-
-		hash = ((hash << 5) + hash) + c;
-	}
-
-	return hash;
-}
-
-/// <summary>
-/// Creates a 32-bit hash for a string literal at compile-time
-/// </summary>
-/// <param name="str:">The string literal</param>
-/// <param name="length:">The length of the string</param>
-/// <returns>The hash</returns>
-template<typename Ch>
-static constexpr U64 Hash32(const Ch* str, U64 length)
-{
-	U32 hash = 5381;
-	U64 i = 0;
-
-	for (i = 0; i < length; ++str, ++i)
-	{
-		hash = ((hash << 5) + hash) + (*str);
-	}
-
-	return hash;
-}
-
-/// <summary>
-/// Creates a 32-bit hash for a string literal at compile-time, case insensitive
-/// </summary>
-/// <param name="str:">The string literal</param>
-/// <param name="length:">The length of the string</param>
-/// <returns>The hash</returns>
-template<typename Ch>
-static constexpr U64 HashCI32(const Ch* str, U64 length)
-{
-	U32 hash = 5381;
-	U64 i = 0;
-
-	for (i = 0; i < length; ++str, ++i)
-	{
-		Ch c = *str;
-		if (c > 64 && c < 91) { c += 32; }
-
-		hash = ((hash << 5) + hash) + c;
-	}
-
-	return hash;
-}
-
-constexpr U64 operator""_Hash(const C * str, U64 length) { return Hash(str, length); }
-
-constexpr U64 operator""_HashCI(const C * str, U64 length) { return HashCI(str, length); }
-
-constexpr U64 operator""_Hash32(const C * str, U64 length) { return Hash32(str, length); }
-
-constexpr U64 operator""_HashCI32(const C * str, U64 length) { return HashCI32(str, length); }
 
 /// <summary>
 /// Creates a number that represents a version
@@ -284,251 +190,9 @@ constexpr U32 GetMajorVersion(U32 versionNumber)
 	return (versionNumber & MAJOR_MASK) >> 16;
 }
 
-#include <type_traits>
+#include "TypeTraits.hpp"
+#include <cfloat>
 #include <bit>
-
-template <class Derived, class Base> constexpr const bool InheritsFrom = __is_base_of(Base, Derived) && __is_convertible_to(const volatile Derived*, const volatile Base*);
-
-template <class Type> constexpr const bool IsClass = __is_class(Type);
-template <class Type> concept Class = IsClass<Type>;
-
-template <class Type> constexpr const bool IsUnion = __is_union(Type);
-template <class Type> concept Union = IsUnion<Type>;
-
-template <class Type> constexpr const bool IsNonPrimitive = IsClass<Type> || IsUnion<Type>;
-template <class Type> concept NonPrimitive = IsNonPrimitive<Type>;
-
-template <class Type> constexpr const bool IsNothrowMoveConstructible = __is_nothrow_constructible(Type, Type);
-template <class Type> concept NothrowMoveConstructible = IsNothrowMoveConstructible<Type>;
-
-template <class Type> constexpr const unsigned long long Alignment = alignof(Type);
-
-using TrueConstant = std::bool_constant<true>;
-using FalseConstant = std::bool_constant<false>;
-
-NH_NODISCARD constexpr bool ConstantEvaluation() noexcept
-{
-	return __builtin_is_constant_evaluated();
-}
-
-template<bool Condition, class TrueResult, class FalseResult>
-using Conditional = std::conditional_t<Condition, TrueResult, FalseResult>;
-
-namespace TypeTraits
-{
-	template <class Type> struct RemovePointerAll { using type = Type; };
-	template <class Type> struct RemovePointerAll<Type*> : public RemovePointerAll<Type> {};
-	template <class Type, unsigned long long Count> struct GetPointerCount { static constexpr unsigned long long count = Count; };
-	template <class Type, unsigned long long Count> struct GetPointerCount<Type*, Count> : public GetPointerCount<Type, Count + 1> {};
-	template<class Type> struct AppliedPointers { using type = Type; };
-	template<class Type, unsigned long long Count> struct ApplyPointers : Conditional<Count == 0, AppliedPointers<Type>, ApplyPointers<Type*, Count - 1>> {};
-
-	template<class From, class To>
-	struct IsConvertableTo //TODO: Same as __is_convertible_to ?
-	{
-		template<class C> static constexpr TrueConstant Test(decltype(&C::operator To));
-		template<class> static constexpr FalseConstant Test(...);
-
-		static constexpr inline bool value = decltype(Test<From>(0))::value;
-	};
-
-	template <class Type, Type... Values>
-	struct Sequence
-	{
-		using ValueType = Type;
-
-		NH_NODISCARD static constexpr unsigned long long Size() noexcept
-		{
-			return sizeof...(Values);
-		}
-	};
-}
-
-template <unsigned long long... Values> using IndexSequence = TypeTraits::Sequence<unsigned long long, Values...>;
-
-template <class Type, Type Size> using MakeSequence = __make_integer_seq<TypeTraits::Sequence, Type, Size>;
-template <unsigned long long Size> using MakeIndexSequence = __make_integer_seq<TypeTraits::Sequence, unsigned long long, Size>;
-
-template <class> constexpr const bool True = false;
-template <class> constexpr const bool False = false;
-
-template <class... Types> constexpr bool Conjunction = std::conjunction_v<Types...>;
-
-template <class Type> using RemoveConst = std::remove_const_t<Type>;
-template <class Type> using RemoveVolatile = std::remove_volatile_t<Type>;
-template <class Type> using RemoveQuals = std::remove_cv_t<Type>;
-template <class Type> using RemoveReference = std::remove_reference_t<Type>;
-template <class Type> using RemoveQualsReference = std::remove_cvref_t<Type>;
-template <class Type> using RemovePointer = std::remove_pointer_t<Type>;
-template <class Type> using AddPointer = std::add_pointer_t<Type>;
-template <class Type> using RemovePointers = TypeTraits::RemovePointerAll<Type>::type;
-template <class Type> using RemoveArray = std::remove_extent_t<Type>;
-template <class Type> using RemoveArrays = std::remove_all_extents_t<Type>;
-template <class Type> using AddLvalReference = std::add_lvalue_reference_t<Type>;
-template <class Type> using AddRvalReference = std::add_rvalue_reference_t<Type>;
-template <class Type> using BaseType = RemoveQualsReference<RemovePointers<RemoveArrays<Type>>>;
-template <class Type> using Decayed = std::decay_t<Type>;
-template <class Type> using UnsignedOf = std::make_unsigned_t<Type>;
-template <class Type> using SignedOf = std::make_signed_t<Type>;
-
-template <class Type> constexpr const unsigned long long PointerCount = TypeTraits::GetPointerCount<Type, 0>::count;
-template <class Type, unsigned long long Count> using AddPointers = TypeTraits::ApplyPointers<Type, Count>::type;
-
-template <class Type> constexpr const bool IsPointer = std::is_pointer_v<Type>;
-template <class Type> concept Pointer = IsPointer<Type>;
-template <class Type> concept NonPointer = !IsPointer<Type>;
-
-template <class Type> constexpr const bool IsSinglePointer = IsPointer<Type> && !IsPointer<RemovePointer<Type>>;
-template <class Type> concept SinglePointer = IsSinglePointer<Type>;
-
-template <class Type> constexpr const bool IsLReference = std::is_lvalue_reference_v<Type>;
-template <class Type> concept LvalReference = IsLReference<Type>;
-
-template <class Type> constexpr const bool IsRReference = std::is_rvalue_reference_v<Type>;
-template <class Type> concept RvalReference = IsRReference<Type>;
-
-template <class Type> constexpr const bool IsReference = IsLReference<Type> || IsRReference<Type>;
-template <class Type> concept Reference = IsReference<Type>;
-
-template <class Type> constexpr const bool IsArray = std::is_array_v<Type>;
-
-template <class Type> constexpr const bool IsSingleArray = IsArray<Type> && !IsArray<RemoveArray<Type>>;
-template <class Type> concept SingleArray = IsSingleArray<Type>;
-
-template <bool Test, class Type = void> using Enable = std::enable_if_t<Test, Type>;
-template<class Type, class... Rest> constexpr const bool AnyOf = std::_Is_any_of_v<Type, Rest...>;
-
-template <class Type> constexpr const bool IsCharacter = AnyOf<RemoveQuals<Type>, char, wchar_t, char8_t, char16_t, char32_t>;
-template <class Type> concept Character = IsCharacter<Type>;
-
-template <class Type> constexpr const bool IsBoolean = AnyOf<RemoveQuals<Type>, bool>;
-template <class Type> concept Boolean = IsBoolean<Type>;
-
-template <class Type> constexpr const bool IsInteger = AnyOf<RemoveQuals<Type>, signed char, unsigned char, short, signed short, unsigned short, int, signed int, unsigned int,
-	long, signed long, unsigned long, long long, signed long long, unsigned long long>;
-template <class Type> concept Integer = IsInteger<Type>;
-
-template <class Type> constexpr const bool IsSigned = AnyOf<RemoveQuals<Type>, signed char, short, signed short, int, signed int, long, signed long, long long, signed long long>;
-template <class Type> concept Signed = IsSigned<Type>;
-
-template <class Type> constexpr const bool IsUnsigned = AnyOf<RemoveQuals<Type>, unsigned char, unsigned short, unsigned int, unsigned long, unsigned long long>;
-template <class Type> concept Unsigned = IsUnsigned<Type>;
-
-template <class Type> constexpr const bool IsFloatingPoint = AnyOf<RemoveQuals<Type>, float, double, long double>;
-template <class Type> concept FloatingPoint = IsFloatingPoint<Type>;
-
-template <class Type> constexpr const bool IsNumber = IsInteger<Type> || IsFloatingPoint<Type>;
-template <class Type> concept Number = IsNumber<Type>;
-
-template <class Type> constexpr const bool IsEnum = std::is_enum_v<Type>;
-template <class Type> concept Enum = IsEnum<Type>;
-
-template <class Type> constexpr const bool IsStringLiteral = AnyOf<BaseType<Type>, char, wchar_t, char8_t, char16_t, char32_t> && (IsSinglePointer<Type> || IsSingleArray<Type>);
-template <class Type> concept StringLiteral = IsStringLiteral<Type>;
-
-template <class Type> inline constexpr bool IsNonStringPointer = IsPointer<Type> && !IsStringLiteral<Type>;
-template <class Type> concept NonStringPointer = IsNonStringPointer<Type>;
-
-template <class Type> constexpr const bool IsFunctionPtr = std::is_function_v<Type>;
-template <class Type> concept FunctionPtr = requires (Type t) { IsFunctionPtr<decltype(t)>; };
-
-template <class Type> constexpr const bool IsMemberFunctionPtr = std::is_member_function_pointer_v<Type>;
-template <class Type> concept MemberFunctionPtr = requires (Type t) { IsMemberFunctionPtr<decltype(t)>; };
-
-template <class Type, class... Args> constexpr bool IsInvocable = std::is_invocable_v<Type, Args...>;
-template <class Type, class... Args> concept Invocable = IsInvocable<Type, Args...>;
-
-template <class Type> constexpr const bool IsObject = std::is_object_v<Type>;
-template <class Type> concept Object = IsObject<Type>;
-
-template <class Type, class... Args> constexpr bool IsConstructible = __is_constructible(Type, Args...);
-template <class Type> concept Constructible = IsConstructible<Type>;
-
-template <class Type> constexpr const bool IsCopyConstructible = __is_constructible(Type, AddLvalReference<const Type>);
-template <class Type> concept CopyConstructible = IsCopyConstructible<Type>;
-
-template <class Type> constexpr const bool IsDestructible = __is_destructible(Type);
-template <class Type> concept Destructible = IsDestructible<Type>;
-
-template <class Type> constexpr const bool IsCopyAssignable = __is_assignable(AddLvalReference<Type>, AddLvalReference<const Type>);
-template <class Type> concept CopyAssignable = IsCopyAssignable<Type>;
-
-template <class Type> constexpr const bool IsMoveConstructible = __is_constructible(Type, Type);
-template <class Type> concept MoveConstructible = IsMoveConstructible<Type>;
-
-template <class Type> constexpr const bool IsMoveAssignable = __is_assignable(AddLvalReference<Type>, Type);
-template <class Type> concept MoveAssignable = IsMoveAssignable<Type>;
-
-template <class Type> constexpr const bool IsCopyable = IsCopyConstructible<Type> || IsCopyAssignable<Type>;
-template <class Type> concept Copyable = IsCopyable<Type>;
-
-template <class Type> constexpr const bool IsMoveable = IsMoveConstructible<Type> || IsMoveAssignable<Type>;
-template <class Type> concept Moveable = IsMoveable<Type>;
-
-template <class Type> constexpr const bool IsCopyOrMoveable = IsCopyable<Type> || IsMoveable<Type>;
-template <class Type> concept CopyOrMoveable = IsCopyOrMoveable<Type>;
-
-template <class, class> constexpr const bool IsSame = false;
-template <class Type> constexpr const bool IsSame<Type, Type> = true;
-
-template <class> constexpr const bool IsConst = false;
-template <class Type> constexpr const bool IsConst<const Type> = true;
-
-template <class> constexpr const bool IsVolatile = false;
-template <class Type> constexpr const bool IsVolatile<volatile Type> = true;
-
-template <class> constexpr const bool IsConstVolatile = false;
-template <class Type> constexpr const bool IsConstVolatile<const volatile Type> = true;
-
-template <class From, class To> constexpr const bool ConvertibleTo = TypeTraits::IsConvertableTo<From, To>::value;
-
-template <class Type> constexpr const bool IsVoid = IsSame<RemoveQuals<Type>, void>;
-
-template <class... Types> using CommonType = std::common_type_t<Types...>;
-
-template<class Type, template<class...> class U> constexpr const bool IsSpecializationOf = false;
-template<template<class...> class U, class... Vs> constexpr const bool IsSpecializationOf<U<Vs...>, U> = true;
-
-/// <summary>
-/// Forwards arg as movable
-/// </summary>
-/// <param name="arg:">The value to forward</param>
-/// <returns>The forwarded value</returns>
-template<class Type> constexpr RemoveReference<Type>&& Move(Type&& arg) noexcept { return static_cast<RemoveReference<Type>&&>(arg); }
-
-/// <summary>
-/// Forwards an lValue as an rValue
-/// </summary>
-/// <param name="arg:">The value to forward</param>
-/// <returns>The forwarded value</returns>
-template <class Type> constexpr Type&& Forward(RemoveReference<Type>& arg) noexcept { return static_cast<Type&&>(arg); }
-
-/// <summary>
-/// Forwards an lValue as an rValue
-/// </summary>
-/// <param name="arg:">The value to forward</param>
-/// <returns>The forwarded value</returns>
-template <class Type> constexpr Type&& Forward(RemoveReference<Type>&& arg) noexcept { static_assert(!IsLReference<Type>, "Bad Forward Call"); return static_cast<Type&&>(arg); }
-
-template<class T> AddRvalReference<T> DeclValue() noexcept { static_assert(False<T>, "GetReference not allowed in an evaluated context"); }
-
-/// <summary>
-/// Bit casts from one type to another, From and To must have the same size
-/// </summary>
-/// <param name="value:">The value to be casted</param>
-/// <returns>The casted value</returns>
-template<class To, class From> requires (sizeof(From) == sizeof(To))
-NH_NODISCARD NH_INLINE constexpr To TypePun(const From& value) noexcept
-{
-	return __builtin_bit_cast(To, value);
-}
-
-template<class Type> constexpr void Swap(Type& a, Type& b) noexcept
-{
-	Type tmp = Move(a);
-	a = Move(b);
-	b = Move(tmp);
-}
 
 namespace TypeTraits
 {
@@ -556,9 +220,10 @@ namespace TypeTraits
 	static inline constexpr float F32_MIN = 1.175494351e-38F;					//Minimum value of a 32-bit float
 	static inline constexpr double F64_MAX = 1.7976931348623158e+308;			//Maximum value of a 64-bit float
 	static inline constexpr double F64_MIN = 2.2250738585072014e-308;			//Minimum value of a 64-bit float
+	static inline constexpr long double LDBL_MAX_VAL = LDBL_MAX;				//Maximum value of a long double
+	static inline constexpr long double LDBL_MIN_VAL = LDBL_MIN;				//Minimum positive value of a long double
 }
 
-//TODO: long double
 template <class Type> struct Traits
 {
 	using Base = RemoveQuals<Type>;
@@ -595,6 +260,7 @@ private:
 
 		if constexpr (IsSame<Base, float>) { return TypeTraits::F32_MAX; }
 		if constexpr (IsSame<Base, double>) { return TypeTraits::F64_MAX; }
+		if constexpr (IsSame<Base, long double>) { return TypeTraits::LDBL_MAX_VAL; }
 	}
 
 	static constexpr Base GetMinValue()
@@ -628,6 +294,7 @@ private:
 
 		if constexpr (IsSame<Base, float>) { return TypeTraits::F32_MIN; }
 		if constexpr (IsSame<Base, double>) { return TypeTraits::F64_MIN; }
+		if constexpr (IsSame<Base, long double>) { return TypeTraits::LDBL_MIN_VAL; }
 	}
 
 	static constexpr unsigned long long GetNumericalBits()
@@ -661,6 +328,7 @@ private:
 
 		if constexpr (IsSame<Base, float>) { return 24; }
 		if constexpr (IsSame<Base, double>) { return 53; }
+		if constexpr (IsSame<Base, long double>) { return static_cast<unsigned long long>(LDBL_MANT_DIG); }
 
 		if constexpr (IsSame<Base, bool>) { return 1; }
 	}
@@ -669,6 +337,7 @@ private:
 	{
 		if constexpr (IsSame<Base, float>) { return __builtin_huge_valf(); }
 		if constexpr (IsSame<Base, double>) { return __builtin_huge_val(); }
+		if constexpr (IsSame<Base, long double>) { return static_cast<long double>(__builtin_huge_val()); }
 
 		return 0;
 	}
@@ -677,6 +346,7 @@ private:
 	{
 		if constexpr (IsSame<Base, float>) { return __builtin_nanf("0"); }
 		if constexpr (IsSame<Base, double>) { return __builtin_nan("0"); }
+		if constexpr (IsSame<Base, long double>) { return static_cast<long double>(__builtin_nan("0")); }
 
 		return 0;
 	}
@@ -685,6 +355,7 @@ private:
 	{
 		if constexpr (IsSame<Base, float>) { return 1.192092896e-06F; }
 		if constexpr (IsSame<Base, double>) { return 2.22045e-16; }
+		if constexpr (IsSame<Base, long double>) { return LDBL_EPSILON; }
 
 		return 0;
 	}
@@ -693,6 +364,7 @@ private:
 	{
 		if constexpr (IsSame<Base, float>) { return (float)(1i64 << 23); }
 		if constexpr (IsSame<Base, double>) { return (double)(1i64 << 52); }
+		if constexpr (IsSame<Base, long double>) { return static_cast<long double>(1ULL << (LDBL_MANT_DIG - 1)); }
 
 		return 0;
 	}
@@ -731,10 +403,10 @@ NH_NODISCARD constexpr T DegreeOfTwo(const T val) noexcept
 	return static_cast<T>(Traits<T>::NumericalBits - 1 - std::countl_zero(val));
 }
 
-template<class Type>
-NH_NODISCARD constexpr std::underlying_type_t<Type> operator*(Type value) noexcept
+template<Enum Type>
+NH_NODISCARD constexpr UnderlyingType<Type> operator*(Type value) noexcept
 {
-	static_assert(std::is_enum_v<Type>, "Type must be an enum");
-
-	return static_cast<std::underlying_type_t<Type>>(value);
+	return ToUnderlying(value);
 }
+
+#include "Math/Hashing.hpp"

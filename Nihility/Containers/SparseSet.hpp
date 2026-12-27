@@ -6,26 +6,23 @@
 #include "Core/DataReader.hpp"
 #include "Core/DataWriter.hpp"
 
-constexpr U64 HashTypeString(const char* str)
-{
-	U64 hash = 14695981039346656037ull;
-	while (*str)
-	{
-		hash ^= static_cast<U64>(*str++);
-		hash *= 1099511628211ull;
-	}
-	return hash;
-}
+struct EntityRemapper;
 
 template<typename T>
 constexpr U64 GetComponentHash()
 {
 #if defined(_MSC_VER)
-	return HashTypeString(__FUNCSIG__);
+	return Hashing::FNV1a64CStr(__FUNCSIG__);
 #else
-	return HashTypeString(__PRETTY_FUNCTION__);
+	return Hashing::FNV1a64CStr(__PRETTY_FUNCTION__);
 #endif
 }
+
+template<typename T>
+concept HasRemapEntities = requires(T& component, const EntityRemapper& remapper)
+{
+	{ component.RemapEntities(remapper) } -> std::same_as<void>;
+};
 
 struct ISparseSet
 {
@@ -37,6 +34,8 @@ public:
 	virtual void Serialize(U32 entity, DataWriter& writer) = 0;
 	virtual void Deserialize(U32 entity, DataReader& reader) = 0;
 	virtual U64 GetTypeHash() const = 0;
+
+	virtual void RemapEntities(U32 entityId, const EntityRemapper& remapper) = 0;
 };
 
 template<typename T>
@@ -46,9 +45,9 @@ public:
 	template<typename... Args>
 	T& Add(U32 entity, Args&&... args)
 	{
-		if (entity >= sparseIndices.size())
+		if (entity >= sparseIndices.Size())
 		{
-			sparseIndices.resize(entity + 1, U32_MAX);
+			sparseIndices.Resize(entity + 1, U32_MAX);
 		}
 		else if (Has(entity))
 		{
@@ -57,11 +56,11 @@ public:
 			return existing;
 		}
 
-		sparseIndices[entity] = (U32)denseData.size();
-		denseEntities.push_back(entity);
-		denseData.emplace_back(Forward<Args>(args)...);
+		sparseIndices[entity] = (U32)denseData.Size();
+		denseEntities.Push(entity);
+		denseData.Emplace(Forward<Args>(args)...);
 
-		return denseData.back();
+		return denseData.Back();
 	}
 
 	T& Get(U32 entity)
@@ -71,16 +70,18 @@ public:
 
 	bool Has(U32 entity) const final
 	{
-		return entity < sparseIndices.size() && sparseIndices[entity] != U32_MAX;
+		return entity < sparseIndices.Size() && sparseIndices[entity] != U32_MAX;
 	}
 
-	std::span<T> GetDenseData() { return denseData; }
-	std::span<const U32> GetDenseEntities() const { return denseEntities; }
+	std::span<T> GetDenseData() { return std::span<T>(denseData.Data(), denseData.Size()); }
+	std::span<const U32> GetDenseEntities() const { return std::span<const U32>(denseEntities.Data(), denseEntities.Size()); }
 
 	void Remove(U32 entity) final
 	{
+		if (!Has(entity) || denseData.Empty()) { return; }
+
 		U32 denseIndex = sparseIndices[entity];
-		U32 lastDenseIndex = (U32)denseData.size() - 1;
+		U32 lastDenseIndex = (U32)denseData.Size() - 1;
 
 		if (denseIndex != lastDenseIndex)
 		{
@@ -91,8 +92,8 @@ public:
 			sparseIndices[lastEntity] = denseIndex;
 		}
 
-		denseData.pop_back();
-		denseEntities.pop_back();
+		denseData.Pop();
+		denseEntities.Pop();
 
 		sparseIndices[entity] = U32_MAX;
 	}
@@ -113,6 +114,14 @@ public:
 	U64 GetTypeHash() const override
 	{
 		return GetComponentHash<T>();
+	}
+
+	void RemapEntities(U32 entityId, const EntityRemapper& remapper) override
+	{
+		if constexpr (HasRemapEntities<T>)
+		{
+			Get(entityId).RemapEntities(remapper);
+		}
 	}
 
 private:

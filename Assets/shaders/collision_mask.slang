@@ -2,39 +2,51 @@
 
 struct PushConstants
 {
-    float4x4 viewProj;
+	float4x4 viewProj;
 };
 [[vk::push_constant]] ConstantBuffer<PushConstants> pc;
 
 struct VertexInput
 {
-    float3 position;
-    uint typeData;
+	float3 position;
+	uint typeData;
 };
 
 struct VertexOutput
 {
 	float4 position : SV_Position;
-	uint collisionType : BLENDINDICES;
+	nointerpolation uint collisionType : BLENDINDICES;
 };
 
+[PipelineState("TriangleList", "None")]
 [shader("vertex")]
 VertexOutput vsMain(VertexInput input)
 {
-    VertexOutput output;
+	VertexOutput output;
 	output.position = mul(pc.viewProj, float4(input.position, 1.0));
-	
-	output.collisionType = input.typeData >> 4; 
+	output.collisionType = input.typeData >> 4;
 	return output;
 }
 
+// Output encoding into linear R8G8B8A8_UNORM giMaterialTarget:
+//   A = 0.0        -> Open air
+//   A = 1.0        -> Opaque solid occluder
+//   0 < A < 1      -> Translucent optical medium (RGB = spectral absorption, A = density)
 [shader("fragment")]
 float4 fsMain(VertexOutput input) : SV_Target
 {
-	if (input.collisionType != 1) 
+	// CollisionType::Solid == 1
+	if (input.collisionType == 1u)
 	{
-		discard;
+		return float4(0.0, 0.0, 0.0, 1.0);
 	}
-	
-	return float4(1.0, 1.0, 1.0, 1.0);
-}
+
+	// CollisionType::Fluid == 4 (Water: absorbs red fastest, green moderately, blue least)
+	if (input.collisionType == 4u)
+	{
+		return float4(0.88, 0.34, 0.14, 0.35);
+	}
+
+	discard;
+	return float4(0.0, 0.0, 0.0, 0.0);
+}

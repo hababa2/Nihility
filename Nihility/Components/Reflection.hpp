@@ -1,0 +1,199 @@
+#pragma once
+
+#include "Defines.hpp"
+#include "Core/Containers.hpp"
+#include "Core/Function.hpp"
+#include "Core/DataWriter.hpp"
+#include "Core/DataReader.hpp"
+#include "Resources/AssetHash.hpp"
+
+
+enum class FieldType : U8
+{
+	Bool = 0,
+	I32,
+	U32,
+	F32,
+	Vec2,
+	Vec3,
+	Vec4,
+	Color3,
+	Color4,
+	String,
+	AssetTexture,
+	AssetAudio,
+	AssetPrefab,
+	AssetAnimation,
+	Enum
+};
+
+struct NH_API FieldDesc
+{
+	String name;
+	String displayName;
+	String group;
+	FieldType type = FieldType::F32;
+	U64 offset = 0;
+	U8 byteSize = 4;
+	F32 minVal = 0.0f;
+	F32 maxVal = 0.0f;
+	F32 step = 0.1f;
+	Vector<String> enumNames;
+
+	bool HasRange() const { return maxVal > minVal; }
+};
+
+struct NH_API ComponentMeta
+{
+	U64 typeHash = 0;
+	String name;
+	String displayName;
+	String category = "General";
+	bool editableInInspector = true;
+	bool isProjectScoped = false;
+
+	Vector<FieldDesc> fields;
+
+	Function<bool(U32)> has;
+	Function<void(U32)> addDefault;
+	Function<void(U32)> remove;
+	Function<void*(U32)> getRaw;
+	Function<void(U32, DataWriter&)> serializeEntity;
+	Function<void(U32, DataReader&)> deserializeEntity;
+
+	Function<void*()> createDefault;
+	Function<void(void*)> destroyInstance;
+	Function<void(const void*, DataWriter&)> serializeInstance;
+	Function<void(void*, DataReader&)> deserializeInstance;
+
+	const FieldDesc* FindField(StringView fieldName) const
+	{
+		for (const FieldDesc& f : fields)
+		{
+			if (f.name == fieldName) { return &f; }
+		}
+		return nullptr;
+	}
+};
+
+class NH_API ComponentReflection
+{
+public:
+	static ComponentMeta* RegisterMeta(ComponentMeta&& meta);
+
+	static const ComponentMeta* FindByHash(U64 typeHash);
+	static const ComponentMeta* FindByName(StringView name);
+	static const Vector<ComponentMeta>& All();
+
+	static void UnloadProjectComponents();
+	static void Clear();
+
+	static String FieldToText(const void* componentPtr, const FieldDesc& field);
+	static bool TextToField(void* componentPtr, const FieldDesc& field, StringView text);
+	static bool FieldsEqual(const void* compA, const void* compB, const FieldDesc& field);
+	static void CopyField(void* dstComp, const void* srcComp, const FieldDesc& field);
+
+private:
+	static Vector<ComponentMeta> metas;
+	static Hashmap<U64, U32> hashToIndex;
+	static Hashmap<String, U32> nameToIndex;
+
+	STATIC_CLASS(ComponentReflection);
+};
+
+namespace ReflectionDetail
+{
+	template<typename M>
+	constexpr FieldType DeduceFieldType()
+	{
+		if constexpr (IsSame<M, bool>)           { return FieldType::Bool; }
+		else if constexpr (IsSame<M, I32>)       { return FieldType::I32; }
+		else if constexpr (IsSame<M, U32>)       { return FieldType::U32; }
+		else if constexpr (IsSame<M, F32>)       { return FieldType::F32; }
+		else if constexpr (IsSame<M, Vector2>) { return FieldType::Vec2; }
+		else if constexpr (IsSame<M, Vector3>) { return FieldType::Vec3; }
+		else if constexpr (IsSame<M, Vector4>) { return FieldType::Vec4; }
+		else if constexpr (IsSame<M, String>)    { return FieldType::String; }
+		else                                     { return FieldType::U32; }
+	}
+
+	template<typename T, typename M>
+	inline U64 MemberByteOffset(M T::* memberPtr)
+	{
+		alignas(T) U8 dummy[sizeof(T)]{};
+		const T* base = reinterpret_cast<const T*>(dummy);
+		const M* member = &(base->*memberPtr);
+		return static_cast<U64>(reinterpret_cast<const U8*>(member) - reinterpret_cast<const U8*>(base));
+	}
+}
+
+template<typename T>
+class ComponentReflector
+{
+public:
+	explicit ComponentReflector(ComponentMeta* meta) : meta(meta) {}
+
+	template<typename M>
+	ComponentReflector& Field(StringView name, StringView displayName, M T::* memberPtr, F32 minVal = 0.0f, F32 maxVal = 0.0f, F32 step = 0.1f)
+	{
+		return Field(name, displayName, memberPtr, ReflectionDetail::DeduceFieldType<M>(), minVal, maxVal, step);
+	}
+
+	ComponentReflector& Group(StringView groupName)
+	{
+		currentGroup = String(groupName);
+		return *this;
+	}
+
+	template<typename M>
+	ComponentReflector& Field(StringView name, StringView displayName, M T::* memberPtr, FieldType explicitType, F32 minVal = 0.0f, F32 maxVal = 0.0f, F32 step = 0.1f)
+	{
+		if (meta)
+		{
+			FieldDesc desc{};
+			desc.name = String(name);
+			desc.displayName = String(displayName);
+			desc.group = currentGroup;
+			desc.type = explicitType;
+			desc.offset = ReflectionDetail::MemberByteOffset(memberPtr);
+			desc.byteSize = static_cast<U8>(sizeof(M));
+			desc.minVal = minVal;
+			desc.maxVal = maxVal;
+			desc.step = step;
+			meta->fields.Push(Move(desc));
+		}
+		return *this;
+	}
+
+	template<typename M>
+	ComponentReflector& EnumField(StringView name, StringView displayName, M T::* memberPtr, std::initializer_list<const char*> labels)
+	{
+		if (meta)
+		{
+			FieldDesc desc{};
+			desc.name = String(name);
+			desc.displayName = String(displayName);
+			desc.group = currentGroup;
+			desc.type = FieldType::Enum;
+			desc.offset = ReflectionDetail::MemberByteOffset(memberPtr);
+			desc.byteSize = static_cast<U8>(sizeof(M));
+			for (const char* lbl : labels)
+			{
+				desc.enumNames.Push(String(lbl ? lbl : ""));
+			}
+			meta->fields.Push(Move(desc));
+		}
+		return *this;
+	}
+
+	ComponentReflector& Editable(bool editable)
+	{
+		if (meta) { meta->editableInInspector = editable; }
+		return *this;
+	}
+
+private:
+	ComponentMeta* meta = nullptr;
+	String currentGroup;
+};
+
