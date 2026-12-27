@@ -1,12 +1,6 @@
 # Nihility
 
-This is a 2D game engine made from scratch, I've made my own data structures, memory allocator, and math library(current iteration uses glm but I will remake my math library). I try to get as low level as possible by making my own file stream and using Raw Input. This is still an ongoing project that I plan to make games in.
-
-## Future Plans
-- [ ] Networking
-- [x] Multithreading
-- [ ] Project Creation/Management System
-- [x] Basic Editor And Debug Tools
+This is a 2D game engine made from scratch, I've made my own data structures, memory allocator, and math library. I try to get as low level as possible by making my own file stream and using Raw Input. This is still an ongoing project that I plan to make games in.
 
 ## Setup
 - This is going to wildly change over the course of the current iteration of the engine, TBD
@@ -27,5 +21,3 @@ This is a 2D game engine made from scratch, I've made my own data structures, me
 [slang](https://github.com/shader-slang/slang) - Shader compilation
 
 [stb](https://github.com/nothings/stb) - Texture, audio, and font loading
-
-[glm](https://github.com/g-truc/glm) - Math (temp)
