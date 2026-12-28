@@ -1147,6 +1147,7 @@ bool Registry::Initialize()
 		.Field("radius", "Radius", &PointLight::radius, 8.0f, 512.0f, 4.0f);
 
 	ReflectComponent<ShadowCaster>("ShadowCaster", "Shadow Caster", "Lighting")
+		.Require<SpriteComponent>()
 		.Field("enabled", "Enabled", &ShadowCaster::enabled)
 		.Field("opacity", "Opacity", &ShadowCaster::opacity, 0.0f, 1.0f, 0.05f)
 		.Field("absorption", "Absorption", &ShadowCaster::absorption, FieldType::Color3);
@@ -1176,6 +1177,7 @@ bool Registry::Initialize()
 		.Field("absorption", "Absorption", &LightOccluder::absorption, FieldType::Color3);
 
 	ReflectComponent<PlayerController>("PlayerController", "Player Controller", "Gameplay")
+		.Require<Rigidbody2D>()
 		.Group("Movement")
 		.Field("maxSpeed", "Max Speed (u/s)", &PlayerController::maxSpeed, 0.5f, 40.0f, 0.5f)
 		.Field("accelerationTime", "Accel Time", &PlayerController::accelerationTime, 0.0f, 2.0f, 0.02f)
@@ -1253,6 +1255,7 @@ bool Registry::Initialize()
 		.Field("lookaheadSmoothSpeed", "Lookahead Smooth", &CameraTarget::lookaheadSmoothSpeed, 0.5f, 30.0f, 0.5f);
 
 	ReflectComponent<ParallaxLayer>("ParallaxLayer", "Parallax Layer", "Rendering")
+		.Require<SpriteComponent>()
 		.Field("scrollFactor", "Scroll Factor", &ParallaxLayer::scrollFactor)
 		.Field("autoScrollSpeed", "Auto Scroll", &ParallaxLayer::autoScrollSpeed)
 		.Field("repeatX", "Repeat X", &ParallaxLayer::repeatX)

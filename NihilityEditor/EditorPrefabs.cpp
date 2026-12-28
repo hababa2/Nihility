@@ -1808,23 +1808,44 @@ void Editor::RebuildEntityPalette()
 				entityPaletteDirty = true;
 			});
 
-			Button remCompBtn = UI::CreateButton({ { usableW - 24.0f, 3_px }, { 20_px, 20_px } }, "x", { 0.36f, 0.20f, 0.22f, 1.0f }, compSec.header, true, true);
-			remCompBtn.interactable.onClickName = String(FORMAT, "EntEd_RemC_", mi);
-			UI::RegisterAction(remCompBtn.interactable.onClickName, [selId, compNameCopy]() {
-				if (!Registry::IsAlive(selId)) { return; }
-				BeginEntityTransaction(String(FORMAT, "Remove ", compNameCopy));
-				const ComponentMeta* m = ComponentReflection::FindByName(compNameCopy);
-				if (m && m->remove) { m->remove(selId); }
-				if (Registry::HasComponent<PrefabInstance>(selId))
-				{
-					PrefabInstance& pi = Registry::GetComponent<PrefabInstance>(selId);
-					if (pi.IsComponentAdded(compNameCopy)) { pi.ClearComponentAdded(compNameCopy); }
-					else { pi.MarkComponentRemoved(compNameCopy); }
-				}
-				EndEntityTransaction();
-				entityPaletteDirty = true;
-				lightPaletteDirty = true;
-			});
+			String reqBlocker;
+			const bool canRemove = ComponentReflection::CanRemove(selId, meta.typeHash, &reqBlocker);
+			if (canRemove)
+			{
+				Button remCompBtn = UI::CreateButton({ { usableW - 24.0f, 3_px }, { 20_px, 20_px } }, "x", { 0.36f, 0.20f, 0.22f, 1.0f }, compSec.header, true, true);
+				remCompBtn.interactable.onClickName = String(FORMAT, "EntEd_RemC_", mi);
+				UI::RegisterAction(remCompBtn.interactable.onClickName, [selId, compNameCopy]() {
+					if (!Registry::IsAlive(selId)) { return; }
+					const ComponentMeta* m = ComponentReflection::FindByName(compNameCopy);
+					if (!m || !m->remove) { return; }
+					String blocker;
+					if (!ComponentReflection::CanRemove(selId, m->typeHash, &blocker))
+					{
+						SetStatusToast(String(FORMAT, "Cannot remove ", m->displayName, " (required by ", blocker, ")"), true);
+						return;
+					}
+					BeginEntityTransaction(String(FORMAT, "Remove ", compNameCopy));
+					m->remove(selId);
+					if (Registry::HasComponent<PrefabInstance>(selId))
+					{
+						PrefabInstance& pi = Registry::GetComponent<PrefabInstance>(selId);
+						if (pi.IsComponentAdded(compNameCopy)) { pi.ClearComponentAdded(compNameCopy); }
+						else { pi.MarkComponentRemoved(compNameCopy); }
+					}
+					EndEntityTransaction();
+					entityPaletteDirty = true;
+					lightPaletteDirty = true;
+				});
+			}
+			else
+			{
+				Button reqBtn = UI::CreateButton({ { usableW - 36.0f, 3_px }, { 32_px, 20_px } }, "Req", { 0.24f, 0.26f, 0.32f, 1.0f }, compSec.header, true, true);
+				reqBtn.interactable.onClickName = String(FORMAT, "EntEd_ReqC_", mi);
+				String dispNameCopy = meta.displayName;
+				UI::RegisterAction(reqBtn.interactable.onClickName, [dispNameCopy, reqBlocker]() {
+					SetStatusToast(String(FORMAT, "Cannot remove ", dispNameCopy, " (required by ", reqBlocker, ")"), true);
+				});
+			}
 
 			if (!isCollapsed)
 			{
@@ -1931,19 +1952,41 @@ void Editor::RebuildEntityPalette()
 					if (!Registry::IsAlive(selId)) { return; }
 					BeginEntityTransaction(String(FORMAT, "Add ", compNameCopy));
 					const ComponentMeta* m = ComponentReflection::FindByName(compNameCopy);
-					if (m && m->addDefault) { m->addDefault(selId); }
+					Vector<String> autoAddedNames;
+					if (m)
+					{
+						Vector<String> presentNames;
+						const Vector<ComponentMeta>& metasRef = ComponentReflection::All();
+						for (U32 k = 0; k < static_cast<U32>(metasRef.Size()); ++k)
+						{
+							if (metasRef[k].has && metasRef[k].has(selId)) { presentNames.Push(metasRef[k].name); }
+						}
+						Vector<const ComponentMeta*> missingReqs = ComponentReflection::GetMissingRequirements(presentNames, m->typeHash);
+						for (U32 k = 0; k < static_cast<U32>(missingReqs.Size()); ++k)
+						{
+							autoAddedNames.Push(missingReqs[k]->name);
+						}
+						if (m->addDefault) { m->addDefault(selId); }
+					}
 					if (Registry::HasComponent<PrefabInstance>(selId))
 					{
 						PrefabInstance& pi = Registry::GetComponent<PrefabInstance>(selId);
-						if (pi.IsComponentRemoved(compNameCopy))
+						auto markAdded = [&pi, selId](const String& cName) {
+							if (pi.IsComponentRemoved(cName))
+							{
+								pi.ClearComponentRemoved(cName);
+								PrefabManager::SyncInstance(selId);
+							}
+							else
+							{
+								pi.MarkComponentAdded(cName);
+							}
+						};
+						for (U32 k = 0; k < static_cast<U32>(autoAddedNames.Size()); ++k)
 						{
-							pi.ClearComponentRemoved(compNameCopy);
-							PrefabManager::SyncInstance(selId);
+							markAdded(autoAddedNames[k]);
 						}
-						else
-						{
-							pi.MarkComponentAdded(compNameCopy);
-						}
+						markAdded(compNameCopy);
 					}
 					EndEntityTransaction();
 					showAddComponentMenu = false;
@@ -2336,6 +2379,16 @@ void Editor::BuildPrefabEditorModal()
 		UI::RegisterAction(addBtn.interactable.onClickName, [compNameCopy]() {
 			if (const ComponentMeta* m = ComponentReflection::FindByName(compNameCopy))
 			{
+				Vector<String> presentNames;
+				for (U32 k = 0; k < static_cast<U32>(editingPrefab.components.Size()); ++k)
+				{
+					presentNames.Push(editingPrefab.components[k].componentName);
+				}
+				Vector<const ComponentMeta*> missingReqs = ComponentReflection::GetMissingRequirements(presentNames, m->typeHash);
+				for (U32 k = 0; k < static_cast<U32>(missingReqs.Size()); ++k)
+				{
+					editingPrefab.AddOrGetComponent(*missingReqs[k]);
+				}
 				editingPrefab.AddOrGetComponent(*m);
 				prefabEditorDirty = true;
 			}
@@ -2374,6 +2427,13 @@ void Editor::BuildPrefabEditorModal()
 	}
 	else
 	{
+		Vector<String> presentPrefabComps;
+		presentPrefabComps.Reserve(editingPrefab.components.Size());
+		for (U32 ci = 0; ci < static_cast<U32>(editingPrefab.components.Size()); ++ci)
+		{
+			presentPrefabComps.Push(editingPrefab.components[ci].componentName);
+		}
+
 		for (U32 ci = 0; ci < static_cast<U32>(editingPrefab.components.Size()); ++ci)
 		{
 			PrefabComponentData& compData = editingPrefab.components[ci];
@@ -2400,12 +2460,36 @@ void Editor::BuildPrefabEditorModal()
 				prefabEditorDirty = true;
 			});
 
-			Button remBtn = UI::CreateButton({ { rW - 58.0f, 3_px }, { 54_px, 20_px } }, "Remove", { 0.36f, 0.20f, 0.22f, 1.0f }, compSec.header, true, true);
-			remBtn.interactable.onClickName = String(FORMAT, "PfEd_RemC_", ci);
-			UI::RegisterAction(remBtn.interactable.onClickName, [compNameCopy]() {
-				editingPrefab.RemoveComponent(compNameCopy);
-				prefabEditorDirty = true;
-			});
+			String reqBlocker;
+			const bool canRemove = ComponentReflection::CanRemoveFromList(presentPrefabComps, compNameCopy, &reqBlocker);
+			if (canRemove)
+			{
+				Button remBtn = UI::CreateButton({ { rW - 58.0f, 3_px }, { 54_px, 20_px } }, "Remove", { 0.36f, 0.20f, 0.22f, 1.0f }, compSec.header, true, true);
+				remBtn.interactable.onClickName = String(FORMAT, "PfEd_RemC_", ci);
+				UI::RegisterAction(remBtn.interactable.onClickName, [compNameCopy, dispName]() {
+					Vector<String> curNames;
+					for (U32 k = 0; k < static_cast<U32>(editingPrefab.components.Size()); ++k)
+					{
+						curNames.Push(editingPrefab.components[k].componentName);
+					}
+					String blocker;
+					if (!ComponentReflection::CanRemoveFromList(curNames, compNameCopy, &blocker))
+					{
+						SetStatusToast(String(FORMAT, "Cannot remove ", dispName, " (required by ", blocker, ")"), true);
+						return;
+					}
+					editingPrefab.RemoveComponent(compNameCopy);
+					prefabEditorDirty = true;
+				});
+			}
+			else
+			{
+				Button reqBtn = UI::CreateButton({ { rW - 58.0f, 3_px }, { 54_px, 20_px } }, "Req", { 0.24f, 0.26f, 0.32f, 1.0f }, compSec.header, true, true);
+				reqBtn.interactable.onClickName = String(FORMAT, "PfEd_ReqC_", ci);
+				UI::RegisterAction(reqBtn.interactable.onClickName, [dispName, reqBlocker]() {
+					SetStatusToast(String(FORMAT, "Cannot remove ", dispName, " (required by ", reqBlocker, ")"), true);
+				});
+			}
 
 			if (!isCollapsed)
 			{

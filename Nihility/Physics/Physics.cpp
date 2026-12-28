@@ -200,6 +200,26 @@ bool Physics::Initialize()
 		.Field("mask", "Collide Mask", &ColliderAABB::mask)
 		.Field("tag", "Tag", &ColliderAABB::tag);
 
+	Registry::ReflectComponent<ColliderCircle>("ColliderCircle", "Circle Collider", "Physics")
+		.Field("radius", "Radius (u)", &ColliderCircle::radius, 0.05f, 32.0f, 0.05f)
+		.Field("offset", "Offset (u)", &ColliderCircle::offset)
+		.Field("isTrigger", "Is Trigger", &ColliderCircle::isTrigger)
+		.Field("isStatic", "Is Static", &ColliderCircle::isStatic)
+		.Field("layer", "Layer Mask", &ColliderCircle::layer)
+		.Field("mask", "Collide Mask", &ColliderCircle::mask)
+		.Field("tag", "Tag", &ColliderCircle::tag);
+
+	Registry::ReflectComponent<ColliderCapsule>("ColliderCapsule", "Capsule Collider", "Physics")
+		.EnumField("direction", "Direction", &ColliderCapsule::direction, { "Vertical", "Horizontal" })
+		.Field("radius", "Radius (u)", &ColliderCapsule::radius, 0.05f, 32.0f, 0.05f)
+		.Field("height", "Height (u)", &ColliderCapsule::height, 0.1f, 64.0f, 0.05f)
+		.Field("offset", "Offset (u)", &ColliderCapsule::offset)
+		.Field("isTrigger", "Is Trigger", &ColliderCapsule::isTrigger)
+		.Field("isStatic", "Is Static", &ColliderCapsule::isStatic)
+		.Field("layer", "Layer Mask", &ColliderCapsule::layer)
+		.Field("mask", "Collide Mask", &ColliderCapsule::mask)
+		.Field("tag", "Tag", &ColliderCapsule::tag);
+
 	Registry::ReflectComponent<Hurtbox>("Hurtbox", "Hurtbox", "Combat")
 		.Field("halfExtents", "Half Extents", &Hurtbox::halfExtents)
 		.Field("offset", "Offset", &Hurtbox::offset)
@@ -379,8 +399,11 @@ void Physics::Update()
 		}
 	}
 
-	ComponentView<Rigidbody2D, ColliderAABB> rbView = Registry::View<Rigidbody2D, ColliderAABB>();
-	std::span<const U32> rbEntities = Registry::GetSet<Rigidbody2D>().GetDenseEntities();
+	SparseSet<ColliderAABB>& boxSet = Registry::GetSet<ColliderAABB>();
+	SparseSet<ColliderCircle>& circleSet = Registry::GetSet<ColliderCircle>();
+	SparseSet<ColliderCapsule>& capsuleSet = Registry::GetSet<ColliderCapsule>();
+	SparseSet<Rigidbody2D>& rbSet = Registry::GetSet<Rigidbody2D>();
+	std::span<const U32> rbEntities = rbSet.GetDenseEntities();
 
 	std::mutex tileEventMutex;
 	Vector<HazardEvent> pendingHazards;
@@ -397,10 +420,39 @@ void Physics::Update()
 			for (U32 i = start; i < end; ++i)
 			{
 				U32 id = rbEntities[i];
-				if (!rbView.Matches(id)) { continue; }
 
-				auto [body, collider] = rbView.Get(id);
-				if (collider.isTrigger || collider.isStatic) { continue; }
+				ColliderAABB collider{};
+				bool hasCollider = false;
+				if (boxSet.Has(id))
+				{
+					collider = boxSet.Get(id);
+					hasCollider = true;
+				}
+				else if (circleSet.Has(id))
+				{
+					const ColliderCircle& cc = circleSet.Get(id);
+					collider.halfExtents = { cc.radius, cc.radius };
+					collider.offset = cc.offset;
+					collider.isTrigger = cc.isTrigger;
+					collider.isStatic = cc.isStatic;
+					hasCollider = true;
+				}
+				else if (capsuleSet.Has(id))
+				{
+					const ColliderCapsule& cap = capsuleSet.Get(id);
+					const F32 halfLen = Math::Max(cap.radius, cap.height * 0.5f);
+					collider.halfExtents = (cap.direction == CapsuleDirection::Vertical)
+						? Vector2(cap.radius, halfLen)
+						: Vector2(halfLen, cap.radius);
+					collider.offset = cap.offset;
+					collider.isTrigger = cap.isTrigger;
+					collider.isStatic = cap.isStatic;
+					hasCollider = true;
+				}
+
+				if (!hasCollider || collider.isTrigger || collider.isStatic) { continue; }
+
+				Rigidbody2D& body = rbSet.Get(id);
 
 				Transform2D& transform = Registry::GetTransform(id);
 
@@ -521,68 +573,284 @@ void Physics::Update()
 		Nihility::scheduler.WaitforTask(&physicsTask);
 	}
 
-	ComponentView<ColliderAABB> colView = Registry::View<ColliderAABB>();
-	const U32 colCount = colView.Size();
+	enum class ColliderShapeKind : U8 { Box = 0, Circle = 1, Capsule = 2 };
+	struct ActiveCollider
+	{
+		U32 entityId = U32_MAX;
+		ColliderShapeKind kind = ColliderShapeKind::Box;
+		Vector2 center{ 0.0f, 0.0f };
+		Vector2 halfExtents{ 0.0f, 0.0f }; // Box
+		Vector2 p0{ 0.0f, 0.0f };          // Capsule segment start
+		Vector2 p1{ 0.0f, 0.0f };          // Capsule segment end
+		F32 radius = 0.0f;                 // Circle / Capsule
+		U32 layer = PhysicsLayer::Default;
+		U32 mask = PhysicsLayer::All;
+		bool isTrigger = false;
+		bool isStatic = false;
+		bool dynamic = false;
+	};
+
+	const F32 unitPx = Tilemap::UnitSize();
+	Vector<ActiveCollider> activeCols;
+	activeCols.Reserve(boxSet.GetDenseEntities().size() + circleSet.GetDenseEntities().size() + capsuleSet.GetDenseEntities().size());
+
+	for (U32 id : boxSet.GetDenseEntities())
+	{
+		if (!Registry::IsAlive(id)) { continue; }
+		const ColliderAABB& c = boxSet.Get(id);
+		const Transform2D w = Registry::GetWorldTransform(id);
+		ActiveCollider ac{};
+		ac.entityId = id;
+		ac.kind = ColliderShapeKind::Box;
+		ac.center = w.position + c.offset * w.scale * unitPx;
+		ac.halfExtents = c.halfExtents * Math::Abs(w.scale) * unitPx;
+		ac.layer = c.layer;
+		ac.mask = c.mask;
+		ac.isTrigger = c.isTrigger;
+		ac.isStatic = c.isStatic;
+		ac.dynamic = rbSet.Has(id) && !c.isStatic && !c.isTrigger;
+		activeCols.Push(ac);
+	}
+
+	for (U32 id : circleSet.GetDenseEntities())
+	{
+		if (!Registry::IsAlive(id)) { continue; }
+		const ColliderCircle& c = circleSet.Get(id);
+		const Transform2D w = Registry::GetWorldTransform(id);
+		const F32 maxScale = Math::Max(Math::Abs(w.scale.x), Math::Abs(w.scale.y));
+		ActiveCollider ac{};
+		ac.entityId = id;
+		ac.kind = ColliderShapeKind::Circle;
+		ac.center = w.position + c.offset * w.scale * unitPx;
+		ac.radius = Math::Max(1.0f, c.radius * maxScale * unitPx);
+		ac.layer = c.layer;
+		ac.mask = c.mask;
+		ac.isTrigger = c.isTrigger;
+		ac.isStatic = c.isStatic;
+		ac.dynamic = rbSet.Has(id) && !c.isStatic && !c.isTrigger;
+		activeCols.Push(ac);
+	}
+
+	for (U32 id : capsuleSet.GetDenseEntities())
+	{
+		if (!Registry::IsAlive(id)) { continue; }
+		const ColliderCapsule& c = capsuleSet.Get(id);
+		const Transform2D w = Registry::GetWorldTransform(id);
+		const F32 sx = Math::Abs(w.scale.x);
+		const F32 sy = Math::Abs(w.scale.y);
+		const Vector2 center = w.position + c.offset * w.scale * unitPx;
+
+		ActiveCollider ac{};
+		ac.entityId = id;
+		ac.kind = ColliderShapeKind::Capsule;
+		ac.center = center;
+		if (c.direction == CapsuleDirection::Vertical)
+		{
+			ac.radius = Math::Max(1.0f, c.radius * sx * unitPx);
+			const F32 halfTotal = Math::Max(ac.radius, c.height * 0.5f * sy * unitPx);
+			const F32 segHalf = Math::Max(0.0f, halfTotal - ac.radius);
+			ac.p0 = { center.x, center.y - segHalf };
+			ac.p1 = { center.x, center.y + segHalf };
+		}
+		else
+		{
+			ac.radius = Math::Max(1.0f, c.radius * sy * unitPx);
+			const F32 halfTotal = Math::Max(ac.radius, c.height * 0.5f * sx * unitPx);
+			const F32 segHalf = Math::Max(0.0f, halfTotal - ac.radius);
+			ac.p0 = { center.x - segHalf, center.y };
+			ac.p1 = { center.x + segHalf, center.y };
+		}
+		ac.layer = c.layer;
+		ac.mask = c.mask;
+		ac.isTrigger = c.isTrigger;
+		ac.isStatic = c.isStatic;
+		ac.dynamic = rbSet.Has(id) && !c.isStatic && !c.isTrigger;
+		activeCols.Push(ac);
+	}
+
+	auto ClosestPointOnSeg = [](const Vector2& p, const Vector2& a, const Vector2& b) -> Vector2 {
+		const Vector2 ab = b - a;
+		const F32 lenSq = Math::Dot(ab, ab);
+		if (lenSq <= 1e-6f) { return a; }
+		const F32 t = Math::Clamp(Math::Dot(p - a, ab) / lenSq, 0.0f, 1.0f);
+		return a + ab * t;
+	};
+
+	auto ClosestPointsSegSeg = [&](const Vector2& a0, const Vector2& a1, const Vector2& b0, const Vector2& b1, Vector2& outA, Vector2& outB) {
+		const Vector2 d1 = a1 - a0;
+		const Vector2 d2 = b1 - b0;
+		const Vector2 r = a0 - b0;
+		const F32 a = Math::Dot(d1, d1);
+		const F32 e = Math::Dot(d2, d2);
+		const F32 f = Math::Dot(d2, r);
+		F32 s = 0.0f, t = 0.0f;
+		if (a <= 1e-6f && e <= 1e-6f) { outA = a0; outB = b0; return; }
+		if (a <= 1e-6f)
+		{
+			t = Math::Clamp(f / e, 0.0f, 1.0f);
+		}
+		else
+		{
+			const F32 c = Math::Dot(d1, r);
+			if (e <= 1e-6f)
+			{
+				s = Math::Clamp(-c / a, 0.0f, 1.0f);
+			}
+			else
+			{
+				const F32 b = Math::Dot(d1, d2);
+				const F32 denom = a * e - b * b;
+				s = (denom != 0.0f) ? Math::Clamp((b * f - c * e) / denom, 0.0f, 1.0f) : 0.0f;
+				t = (b * s + f) / e;
+				if (t < 0.0f) { t = 0.0f; s = Math::Clamp(-c / a, 0.0f, 1.0f); }
+				else if (t > 1.0f) { t = 1.0f; s = Math::Clamp((b - c) / a, 0.0f, 1.0f); }
+			}
+		}
+		outA = a0 + d1 * s;
+		outB = b0 + d2 * t;
+	};
+
+	auto SolveBoxBox = [](const Vector2& cA, const Vector2& hA, const Vector2& cB, const Vector2& hB, Vector2& normal, F32& pen) -> bool {
+		const Vector2 delta = cB - cA;
+		const F32 ox = (hA.x + hB.x) - std::abs(delta.x);
+		if (ox <= 0.0f) { return false; }
+		const F32 oy = (hA.y + hB.y) - std::abs(delta.y);
+		if (oy <= 0.0f) { return false; }
+		if (ox < oy) { pen = ox; normal = { (delta.x >= 0.0f) ? 1.0f : -1.0f, 0.0f }; }
+		else         { pen = oy; normal = { 0.0f, (delta.y >= 0.0f) ? 1.0f : -1.0f }; }
+		return true;
+	};
+
+	auto SolveCircleCircle = [](const Vector2& cA, F32 rA, const Vector2& cB, F32 rB, Vector2& normal, F32& pen) -> bool {
+		const Vector2 d = cB - cA;
+		const F32 distSq = Math::Dot(d, d);
+		const F32 rSum = rA + rB;
+		if (distSq >= rSum * rSum) { return false; }
+		const F32 dist = std::sqrt(distSq);
+		if (dist > 1e-5f) { normal = d / dist; pen = rSum - dist; }
+		else { normal = { 0.0f, -1.0f }; pen = rSum; }
+		return true;
+	};
+
+	// Normal points from Circle -> Box
+	auto SolveCircleBox = [](const Vector2& c, F32 r, const Vector2& bC, const Vector2& bH, Vector2& normal, F32& pen) -> bool {
+		const Vector2 closest{
+			Math::Clamp(c.x, bC.x - bH.x, bC.x + bH.x),
+			Math::Clamp(c.y, bC.y - bH.y, bC.y + bH.y)
+		};
+		const Vector2 d = closest - c;
+		const F32 distSq = Math::Dot(d, d);
+		if (distSq >= r * r) { return false; }
+		if (distSq > 1e-6f)
+		{
+			const F32 dist = std::sqrt(distSq);
+			normal = d / dist;
+			pen = r - dist;
+		}
+		else
+		{
+			// Circle center is inside box: push out along nearest box face
+			const Vector2 rel = bC - c;
+			const F32 dx = bH.x - std::abs(rel.x);
+			const F32 dy = bH.y - std::abs(rel.y);
+			if (dx < dy) { normal = { (rel.x >= 0.0f) ? 1.0f : -1.0f, 0.0f }; pen = dx + r; }
+			else         { normal = { 0.0f, (rel.y >= 0.0f) ? 1.0f : -1.0f }; pen = dy + r; }
+		}
+		return true;
+	};
+
+	// Normal points from Capsule -> Box
+	auto SolveCapsuleBox = [&](const Vector2& p0, const Vector2& p1, F32 r, const Vector2& bC, const Vector2& bH, Vector2& normal, F32& pen) -> bool {
+		// Candidate points along the capsule segment: endpoints, midpoint, and projections of box center
+		Vector2 bestSegPt = ClosestPointOnSeg(bC, p0, p1);
+		Vector2 boxClamped{
+			Math::Clamp(bestSegPt.x, bC.x - bH.x, bC.x + bH.x),
+			Math::Clamp(bestSegPt.y, bC.y - bH.y, bC.y + bH.y)
+		};
+		bestSegPt = ClosestPointOnSeg(boxClamped, p0, p1);
+		return SolveCircleBox(bestSegPt, r, bC, bH, normal, pen);
+	};
+
+	auto SolvePair = [&](const ActiveCollider& A, const ActiveCollider& B, Vector2& normal, F32& pen) -> bool {
+		if (A.kind == ColliderShapeKind::Box && B.kind == ColliderShapeKind::Box)
+		{
+			return SolveBoxBox(A.center, A.halfExtents, B.center, B.halfExtents, normal, pen);
+		}
+		if (A.kind == ColliderShapeKind::Circle && B.kind == ColliderShapeKind::Circle)
+		{
+			return SolveCircleCircle(A.center, A.radius, B.center, B.radius, normal, pen);
+		}
+		if (A.kind == ColliderShapeKind::Circle && B.kind == ColliderShapeKind::Box)
+		{
+			return SolveCircleBox(A.center, A.radius, B.center, B.halfExtents, normal, pen);
+		}
+		if (A.kind == ColliderShapeKind::Box && B.kind == ColliderShapeKind::Circle)
+		{
+			if (!SolveCircleBox(B.center, B.radius, A.center, A.halfExtents, normal, pen)) { return false; }
+			normal = -normal;
+			return true;
+		}
+		if (A.kind == ColliderShapeKind::Capsule && B.kind == ColliderShapeKind::Circle)
+		{
+			const Vector2 segPt = ClosestPointOnSeg(B.center, A.p0, A.p1);
+			return SolveCircleCircle(segPt, A.radius, B.center, B.radius, normal, pen);
+		}
+		if (A.kind == ColliderShapeKind::Circle && B.kind == ColliderShapeKind::Capsule)
+		{
+			const Vector2 segPt = ClosestPointOnSeg(A.center, B.p0, B.p1);
+			return SolveCircleCircle(A.center, A.radius, segPt, B.radius, normal, pen);
+		}
+		if (A.kind == ColliderShapeKind::Capsule && B.kind == ColliderShapeKind::Capsule)
+		{
+			Vector2 ptA, ptB;
+			ClosestPointsSegSeg(A.p0, A.p1, B.p0, B.p1, ptA, ptB);
+			return SolveCircleCircle(ptA, A.radius, ptB, B.radius, normal, pen);
+		}
+		if (A.kind == ColliderShapeKind::Capsule && B.kind == ColliderShapeKind::Box)
+		{
+			return SolveCapsuleBox(A.p0, A.p1, A.radius, B.center, B.halfExtents, normal, pen);
+		}
+		if (A.kind == ColliderShapeKind::Box && B.kind == ColliderShapeKind::Capsule)
+		{
+			if (!SolveCapsuleBox(B.p0, B.p1, B.radius, A.center, A.halfExtents, normal, pen)) { return false; }
+			normal = -normal;
+			return true;
+		}
+		return false;
+	};
+
+	const U64 colCount = activeCols.Size();
 	Vector<CollisionManifold> pendingCollisions;
 	Hashset<U64> currentTriggerPairs;
 
-	for (U32 i = 0; i < colCount; ++i)
+	for (U64 i = 0; i < colCount; ++i)
 	{
-		const U32 idA = colView.GetEntity(i);
-		if (!Registry::IsAlive(idA)) { continue; }
-		const ColliderAABB& colA = Registry::GetComponent<ColliderAABB>(idA);
-		const bool hasRbA = Registry::HasComponent<Rigidbody2D>(idA);
-		const bool dynamicA = hasRbA && !colA.isStatic && !colA.isTrigger;
+		const ActiveCollider& colA = activeCols[i];
+		const U32 idA = colA.entityId;
+		const bool dynamicA = colA.dynamic;
 
-		for (U32 j = i + 1; j < colCount; ++j)
+		for (U64 j = i + 1; j < colCount; ++j)
 		{
-			const U32 idB = colView.GetEntity(j);
-			if (!Registry::IsAlive(idB)) { continue; }
-			const ColliderAABB& colB = Registry::GetComponent<ColliderAABB>(idB);
+			const ActiveCollider& colB = activeCols[j];
+			const U32 idB = colB.entityId;
+			if (idA == idB) { continue; }
 
-			if (!LayersMatch(colA, colB)) { continue; }
+			if ((colA.layer & colB.mask) == 0u || (colB.layer & colA.mask) == 0u) { continue; }
 
-			const bool hasRbB = Registry::HasComponent<Rigidbody2D>(idB);
-			const bool dynamicB = hasRbB && !colB.isStatic && !colB.isTrigger;
+			const bool dynamicB = colB.dynamic;
 
-			const F32 unitPx = Tilemap::UnitSize();
-			const Transform2D worldA = Registry::GetWorldTransform(idA);
-			const Transform2D worldB = Registry::GetWorldTransform(idB);
-			const Vector2 posA = worldA.position + colA.offset * worldA.scale * unitPx;
-			const Vector2 posB = worldB.position + colB.offset * worldB.scale * unitPx;
-			const Vector2 halfA = colA.halfExtents * Math::Abs(worldA.scale) * unitPx;
-			const Vector2 halfB = colB.halfExtents * Math::Abs(worldB.scale) * unitPx;
+			Vector2 normal{ 0.0f, 0.0f };
+			F32 pen = 0.0f;
+			if (!SolvePair(colA, colB, normal, pen)) { continue; }
 
 			if (colA.isTrigger || colB.isTrigger)
 			{
-				if (IntersectAABBAABB(posA, halfA, posB, halfB))
-				{
-					if (colA.isTrigger) { currentTriggerPairs.Insert(PackPairKey(idA, idB)); }
-					if (colB.isTrigger) { currentTriggerPairs.Insert(PackPairKey(idB, idA)); }
-				}
+				if (colA.isTrigger) { currentTriggerPairs.Insert(PackPairKey(idA, idB)); }
+				if (colB.isTrigger) { currentTriggerPairs.Insert(PackPairKey(idB, idA)); }
 				continue;
 			}
 
 			if (!dynamicA && !dynamicB) { continue; }
-
-			const Vector2 delta = posB - posA;
-			const F32 overlapX = (halfA.x + halfB.x) - std::abs(delta.x);
-			if (overlapX <= 0.0f) { continue; }
-			const F32 overlapY = (halfA.y + halfB.y) - std::abs(delta.y);
-			if (overlapY <= 0.0f) { continue; }
-
-			Vector2 normal{ 0.0f, 0.0f };
-			F32 pen = 0.0f;
-			if (overlapX < overlapY)
-			{
-				pen = overlapX;
-				normal.x = (delta.x >= 0.0f) ? 1.0f : -1.0f;
-			}
-			else
-			{
-				pen = overlapY;
-				normal.y = (delta.y >= 0.0f) ? 1.0f : -1.0f;
-			}
 
 			Transform2D& transA = Registry::GetTransform(idA);
 			Transform2D& transB = Registry::GetTransform(idB);

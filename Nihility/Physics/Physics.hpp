@@ -141,6 +141,84 @@ struct NH_API ColliderAABB
 	}
 };
 
+struct NH_API ColliderCircle
+{
+	F32 radius = 0.5f;            // In world units
+	Vector2 offset{ 0.0f, 0.0f }; // In world units
+	bool isTrigger = false;
+	bool isStatic = false;
+	U32 layer = PhysicsLayer::Default;
+	U32 mask = PhysicsLayer::All;
+	String tag;
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(radius);
+		writer.Write(offset);
+		writer.Write(isTrigger);
+		writer.Write(isStatic);
+		writer.Write(layer);
+		writer.Write(mask);
+		writer.Write(tag);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(radius);
+		reader.Read(offset);
+		reader.Read(isTrigger);
+		reader.Read(isStatic);
+		reader.Read(layer);
+		reader.Read(mask);
+		reader.Read(tag);
+	}
+};
+
+enum class CapsuleDirection : U8
+{
+	Vertical = 0,
+	Horizontal = 1
+};
+
+struct NH_API ColliderCapsule
+{
+	F32 radius = 0.35f;           // Hemisphere radius in world units
+	F32 height = 1.2f;            // Total end-to-end height/length in world units (>= 2 * radius)
+	Vector2 offset{ 0.0f, 0.0f }; // In world units
+	CapsuleDirection direction = CapsuleDirection::Vertical;
+	bool isTrigger = false;
+	bool isStatic = false;
+	U32 layer = PhysicsLayer::Default;
+	U32 mask = PhysicsLayer::All;
+	String tag;
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(radius);
+		writer.Write(height);
+		writer.Write(offset);
+		writer.Write(direction);
+		writer.Write(isTrigger);
+		writer.Write(isStatic);
+		writer.Write(layer);
+		writer.Write(mask);
+		writer.Write(tag);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(radius);
+		reader.Read(height);
+		reader.Read(offset);
+		reader.Read(direction);
+		reader.Read(isTrigger);
+		reader.Read(isStatic);
+		reader.Read(layer);
+		reader.Read(mask);
+		reader.Read(tag);
+	}
+};
+
 struct NH_API Hurtbox
 {
 	Vector2 halfExtents{ 0.5f, 0.5f };

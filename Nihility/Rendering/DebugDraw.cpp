@@ -197,6 +197,106 @@ void DebugDraw::SubmitBuiltInOverlays()
 			Rect(c, h, color, 1.5f, 0.0f);
 		}
 
+		ComponentView<ColliderCircle> circles = Registry::View<ColliderCircle>();
+		for (U32 i = 0; i < circles.Size(); ++i)
+		{
+			const U32 id = circles.GetEntity(i);
+			if (!Registry::IsAlive(id) || Registry::HasComponent<NoSerialization>(id)) { continue; }
+			const ColliderCircle& col = Registry::GetComponent<ColliderCircle>(id);
+			const Transform2D t = Registry::GetInterpolatedTransform(id);
+			const Vector2 c = t.position + col.offset * t.scale * unitPx;
+			const F32 scaleMax = Math::Max(Math::Abs(t.scale.x), Math::Abs(t.scale.y));
+			const F32 r = Math::Max(0.5f, col.radius * scaleMax * unitPx);
+			const Color color = col.isTrigger
+				? Color{ 0.98f, 0.72f, 0.20f, 0.92f }
+				: (col.isStatic ? Color{ 0.35f, 0.75f, 0.98f, 0.85f } : Color{ 0.25f, 0.95f, 0.45f, 0.92f });
+			Circle(c, r, color, 24, 1.5f, 0.0f);
+		}
+
+		ComponentView<ColliderCapsule> capsules = Registry::View<ColliderCapsule>();
+		for (U32 i = 0; i < capsules.Size(); ++i)
+		{
+			const U32 id = capsules.GetEntity(i);
+			if (!Registry::IsAlive(id) || Registry::HasComponent<NoSerialization>(id)) { continue; }
+			const ColliderCapsule& col = Registry::GetComponent<ColliderCapsule>(id);
+			const Transform2D t = Registry::GetInterpolatedTransform(id);
+			const Vector2 c = t.position + col.offset * t.scale * unitPx;
+			const Color color = col.isTrigger
+				? Color{ 0.98f, 0.72f, 0.20f, 0.92f }
+				: (col.isStatic ? Color{ 0.35f, 0.75f, 0.98f, 0.85f } : Color{ 0.25f, 0.95f, 0.45f, 0.92f });
+
+			constexpr U32 ArcSegs = 12;
+			constexpr F32 Pi = 3.14159265f;
+			if (col.direction == CapsuleDirection::Horizontal)
+			{
+				const F32 r = Math::Max(0.5f, col.radius * Math::Abs(t.scale.y) * unitPx);
+				const F32 totalHalfW = Math::Max(r, (col.height * 0.5f) * Math::Abs(t.scale.x) * unitPx);
+				const F32 segHalf = Math::Max(0.0f, totalHalfW - r);
+				if (segHalf <= 0.01f)
+				{
+					Circle(c, r, color, 24, 1.5f, 0.0f);
+				}
+				else
+				{
+					const Vector2 pL{ c.x - segHalf, c.y };
+					const Vector2 pR{ c.x + segHalf, c.y };
+					Line({ pL.x, c.y - r }, { pR.x, c.y - r }, color, 1.5f, 0.0f);
+					Line({ pL.x, c.y + r }, { pR.x, c.y + r }, color, 1.5f, 0.0f);
+					for (U32 s = 0; s < ArcSegs; ++s)
+					{
+						const F32 a0 = (Pi * 0.5f) + (Pi * static_cast<F32>(s) / static_cast<F32>(ArcSegs));
+						const F32 a1 = (Pi * 0.5f) + (Pi * static_cast<F32>(s + 1) / static_cast<F32>(ArcSegs));
+						Line(
+							{ pL.x + std::cos(a0) * r, pL.y + std::sin(a0) * r },
+							{ pL.x + std::cos(a1) * r, pL.y + std::sin(a1) * r },
+							color, 1.5f, 0.0f
+						);
+						const F32 b0 = (-Pi * 0.5f) + (Pi * static_cast<F32>(s) / static_cast<F32>(ArcSegs));
+						const F32 b1 = (-Pi * 0.5f) + (Pi * static_cast<F32>(s + 1) / static_cast<F32>(ArcSegs));
+						Line(
+							{ pR.x + std::cos(b0) * r, pR.y + std::sin(b0) * r },
+							{ pR.x + std::cos(b1) * r, pR.y + std::sin(b1) * r },
+							color, 1.5f, 0.0f
+						);
+					}
+				}
+			}
+			else
+			{
+				const F32 r = Math::Max(0.5f, col.radius * Math::Abs(t.scale.x) * unitPx);
+				const F32 totalHalfH = Math::Max(r, (col.height * 0.5f) * Math::Abs(t.scale.y) * unitPx);
+				const F32 segHalf = Math::Max(0.0f, totalHalfH - r);
+				if (segHalf <= 0.01f)
+				{
+					Circle(c, r, color, 24, 1.5f, 0.0f);
+				}
+				else
+				{
+					const Vector2 pTop{ c.x, c.y - segHalf };
+					const Vector2 pBot{ c.x, c.y + segHalf };
+					Line({ c.x - r, pTop.y }, { c.x - r, pBot.y }, color, 1.5f, 0.0f);
+					Line({ c.x + r, pTop.y }, { c.x + r, pBot.y }, color, 1.5f, 0.0f);
+					for (U32 s = 0; s < ArcSegs; ++s)
+					{
+						const F32 a0 = Pi + (Pi * static_cast<F32>(s) / static_cast<F32>(ArcSegs));
+						const F32 a1 = Pi + (Pi * static_cast<F32>(s + 1) / static_cast<F32>(ArcSegs));
+						Line(
+							{ pTop.x + std::cos(a0) * r, pTop.y + std::sin(a0) * r },
+							{ pTop.x + std::cos(a1) * r, pTop.y + std::sin(a1) * r },
+							color, 1.5f, 0.0f
+						);
+						const F32 b0 = (Pi * static_cast<F32>(s) / static_cast<F32>(ArcSegs));
+						const F32 b1 = (Pi * static_cast<F32>(s + 1) / static_cast<F32>(ArcSegs));
+						Line(
+							{ pBot.x + std::cos(b0) * r, pBot.y + std::sin(b0) * r },
+							{ pBot.x + std::cos(b1) * r, pBot.y + std::sin(b1) * r },
+							color, 1.5f, 0.0f
+						);
+					}
+				}
+			}
+		}
+
 		ComponentView<Hitbox> hitboxes = Registry::View<Hitbox>();
 		for (U32 i = 0; i < hitboxes.Size(); ++i)
 		{

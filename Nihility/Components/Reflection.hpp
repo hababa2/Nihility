@@ -5,6 +5,7 @@
 #include "Core/Function.hpp"
 #include "Core/DataWriter.hpp"
 #include "Core/DataReader.hpp"
+#include "Containers/SparseSet.hpp"
 #include "Resources/AssetHash.hpp"
 
 
@@ -53,6 +54,7 @@ struct NH_API ComponentMeta
 	bool isProjectScoped = false;
 
 	Vector<FieldDesc> fields;
+	Vector<U64> requiredTypeHashes;
 
 	Function<bool(U32)> has;
 	Function<void(U32)> addDefault;
@@ -84,6 +86,12 @@ public:
 	static const ComponentMeta* FindByHash(U64 typeHash);
 	static const ComponentMeta* FindByName(StringView name);
 	static const Vector<ComponentMeta>& All();
+
+	// Required component dependency enforcement
+	static void EnsureRequirements(U32 entityId, U64 typeHash);
+	static bool CanRemove(U32 entityId, U64 typeHash, String* outBlockingComponent = nullptr);
+	static bool CanRemoveFromList(const Vector<String>& presentComponentNames, StringView targetName, String* outBlockingComponent = nullptr);
+	static Vector<const ComponentMeta*> GetMissingRequirements(const Vector<String>& presentComponentNames, U64 typeHash);
 
 	static void UnloadProjectComponents();
 	static void Clear();
@@ -182,6 +190,20 @@ public:
 				desc.enumNames.Push(String(lbl ? lbl : ""));
 			}
 			meta->fields.Push(Move(desc));
+		}
+		return *this;
+	}
+
+	template<typename Req>
+	ComponentReflector& Require()
+	{
+		if (meta)
+		{
+			const U64 reqHash = GetComponentHash<Req>();
+			if (reqHash != meta->typeHash && meta->requiredTypeHashes.Find(reqHash) == U64_MAX)
+			{
+				meta->requiredTypeHashes.Push(reqHash);
+			}
 		}
 		return *this;
 	}

@@ -196,6 +196,122 @@ void ComponentReflection::Clear()
 	nameToIndex.Clear();
 }
 
+void ComponentReflection::EnsureRequirements(U32 entityId, U64 typeHash)
+{
+	const ComponentMeta* meta = FindByHash(typeHash);
+	if (!meta || meta->requiredTypeHashes.Empty()) { return; }
+
+	// Iterative queue with visited set to handle transitive chains safely without cycles
+	Vector<U64> queue;
+	Vector<U64> visited;
+	visited.Push(typeHash);
+	for (U64 reqHash : meta->requiredTypeHashes)
+	{
+		queue.Push(reqHash);
+	}
+
+	U64 cursor = 0;
+	while (cursor < queue.Size())
+	{
+		const U64 reqHash = queue[cursor++];
+		if (visited.Find(reqHash) != U64_MAX) { continue; }
+		visited.Push(reqHash);
+
+		const ComponentMeta* reqMeta = FindByHash(reqHash);
+		if (!reqMeta) { continue; }
+
+		if (reqMeta->has && !reqMeta->has(entityId) && reqMeta->addDefault)
+		{
+			reqMeta->addDefault(entityId);
+		}
+		for (U64 nestedReq : reqMeta->requiredTypeHashes)
+		{
+			if (visited.Find(nestedReq) == U64_MAX)
+			{
+				queue.Push(nestedReq);
+			}
+		}
+	}
+}
+
+bool ComponentReflection::CanRemove(U32 entityId, U64 typeHash, String* outBlockingComponent)
+{
+	for (const ComponentMeta& other : metas)
+	{
+		if (other.typeHash == typeHash || other.requiredTypeHashes.Empty()) { continue; }
+		if (other.requiredTypeHashes.Find(typeHash) == U64_MAX) { continue; }
+		if (other.has && other.has(entityId))
+		{
+			if (outBlockingComponent)
+			{
+				*outBlockingComponent = other.displayName.Empty() ? other.name : other.displayName;
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
+bool ComponentReflection::CanRemoveFromList(const Vector<String>& presentComponentNames, StringView targetName, String* outBlockingComponent)
+{
+	const ComponentMeta* targetMeta = FindByName(targetName);
+	if (!targetMeta) { return true; }
+
+	for (const String& presentName : presentComponentNames)
+	{
+		if (presentName == targetName) { continue; }
+		const ComponentMeta* other = FindByName(presentName.View());
+		if (!other || other->requiredTypeHashes.Empty()) { continue; }
+		if (other->requiredTypeHashes.Find(targetMeta->typeHash) != U64_MAX)
+		{
+			if (outBlockingComponent)
+			{
+				*outBlockingComponent = other->displayName.Empty() ? other->name : other->displayName;
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
+Vector<const ComponentMeta*> ComponentReflection::GetMissingRequirements(const Vector<String>& presentComponentNames, U64 typeHash)
+{
+	Vector<const ComponentMeta*> missing;
+	const ComponentMeta* meta = FindByHash(typeHash);
+	if (!meta || meta->requiredTypeHashes.Empty()) { return missing; }
+
+	Vector<U64> queue;
+	Vector<U64> visited;
+	visited.Push(typeHash);
+	for (U64 reqHash : meta->requiredTypeHashes) { queue.Push(reqHash); }
+
+	U64 cursor = 0;
+	while (cursor < queue.Size())
+	{
+		const U64 reqHash = queue[cursor++];
+		if (visited.Find(reqHash) != U64_MAX) { continue; }
+		visited.Push(reqHash);
+
+		const ComponentMeta* reqMeta = FindByHash(reqHash);
+		if (!reqMeta) { continue; }
+
+		bool alreadyPresent = false;
+		for (const String& name : presentComponentNames)
+		{
+			if (name == reqMeta->name) { alreadyPresent = true; break; }
+		}
+		if (!alreadyPresent)
+		{
+			missing.Push(reqMeta);
+		}
+		for (U64 nestedReq : reqMeta->requiredTypeHashes)
+		{
+			if (visited.Find(nestedReq) == U64_MAX) { queue.Push(nestedReq); }
+		}
+	}
+	return missing;
+}
+
 String ComponentReflection::FieldToText(const void* componentPtr, const FieldDesc& field)
 {
 	if (!componentPtr) { return {}; }

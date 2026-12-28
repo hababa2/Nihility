@@ -251,7 +251,9 @@ inline bool Entity::HasComponent()
 template<class Component, typename... Args>
 inline Component& Registry::AddComponent(U32 id, Args&&... args)
 {
-	return GetSet<Component>().Add(id, Forward<Args>(args)...);
+	Component& comp = GetSet<Component>().Add(id, Forward<Args>(args)...);
+	ComponentReflection::EnsureRequirements(id, GetComponentHash<Component>());
+	return comp;
 }
 
 template<typename Component>
@@ -269,7 +271,11 @@ inline bool Registry::HasComponent(U32 id)
 template<typename Component>
 inline void Registry::RemoveComponent(U32 id)
 {
-	return GetSet<Component>().Remove(id);
+	if (!ComponentReflection::CanRemove(id, GetComponentHash<Component>()))
+	{
+		return;
+	}
+	GetSet<Component>().Remove(id);
 }
 
 template<typename Component>

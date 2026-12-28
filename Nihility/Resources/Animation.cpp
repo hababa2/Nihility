@@ -1657,6 +1657,7 @@ void AnimationManager::Clear()
 bool AnimationSystem::Initialize()
 {
 	Registry::ReflectComponent<SpriteAnimator>("SpriteAnimator", "Sprite Animator", "Animation")
+		.Require<SpriteComponent>()
 		.Field("controllerId", "Animator", &SpriteAnimator::controllerId, FieldType::AssetAnimation)
 		.Field("initialState", "Initial State", &SpriteAnimator::initialState)
 		.Field("playbackSpeed", "Speed", &SpriteAnimator::playbackSpeed, 0.0f, 5.0f, 0.1f)
