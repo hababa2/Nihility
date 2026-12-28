@@ -97,6 +97,12 @@
     <ClInclude Include="Platform\Multithreading.hpp">
       <Filter>Source Files\Platform</Filter>
     </ClInclude>
+    <ClInclude Include="Core\CrashHandler.hpp">
+      <Filter>Source Files\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="Core\DevConsole.hpp">
+      <Filter>Source Files\Core</Filter>
+    </ClInclude>
     <ClInclude Include="Core\SaveSystem.hpp">
       <Filter>Source Files\Core</Filter>
     </ClInclude>
@@ -253,6 +259,9 @@
     <ClInclude Include="Rendering\Buffer.hpp">
       <Filter>Source Files\Rendering</Filter>
     </ClInclude>
+    <ClInclude Include="Rendering\DebugDraw.hpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClInclude>
     <ClInclude Include="Resources\Font.hpp">
       <Filter>Source Files\Resources</Filter>
     </ClInclude>
@@ -325,6 +334,12 @@
       <Filter>Source Files\Core</Filter>
     </ClCompile>
     <ClCompile Include="Core\Logger.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\CrashHandler.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\DevConsole.cpp">
       <Filter>Source Files\Core</Filter>
     </ClCompile>
     <ClCompile Include="Core\SaveSystem.cpp">
@@ -508,6 +523,9 @@
       <Filter>Source Files\Projects</Filter>
     </ClCompile>
     <ClCompile Include="Rendering\Buffer.cpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\DebugDraw.cpp">
       <Filter>Source Files\Rendering</Filter>
     </ClCompile>
     <ClCompile Include="Projects\ProjectBuild.cpp">

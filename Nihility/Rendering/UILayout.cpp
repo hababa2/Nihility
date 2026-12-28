@@ -5,6 +5,7 @@
 #include "Platform/Input.hpp"
 #include "Core/Time.hpp"
 #include "Core/Settings.hpp"
+#include "Core/DevConsole.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Resources/Font.hpp"
 #include "Rendering/VulkanInclude.hpp"
@@ -365,7 +366,7 @@ void UI::UpdateCachedTransforms()
 
 void UI::UpdateInput()
 {
-	if (Profiler::WantsMouseInput())
+	if (Profiler::WantsMouseInput() || DevConsole::WantsMouseInput() || DevConsole::WantsKeyboardInput())
 	{
 		cursorChanged = false;
 		hoveredEntity = U32_MAX;

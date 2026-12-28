@@ -577,9 +577,13 @@ void Editor::BuildExportMenu()
 		}
 	});
 
+	Entity exportStatusClip = UI::CreateContainer({ { pad, 154_px }, { innerW, 46_px } }, exportMenuCard);
+	exportStatusClip.AddComponent<UIClipMask>();
+	exportStatusClip.AddComponent<UIIgnoreHitTest>();
+
 	exportStatusText = UI::CreateText(
-		{ { pad, 156_px }, { innerW, 40_px } },
-		"", 13_px, true, false, ColTextPrimary, exportMenuCard
+		{ { 0_px, 0_px }, { innerW, 46_px } },
+		"", 13_px, true, false, ColTextPrimary, exportStatusClip
 	);
 	exportStatusText.AddComponent<UIIgnoreHitTest>();
 

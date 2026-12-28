@@ -7,6 +7,8 @@
 #include "Core/Time.hpp"
 #include "Core/File.hpp"
 #include "Core/Logger.hpp"
+#include "Core/DevConsole.hpp"
+#include "Core/CrashHandler.hpp"
 #include "Core/Settings.hpp"
 #include "Core/SaveSystem.hpp"
 #include "Core/Events.hpp"
@@ -19,6 +21,7 @@
 #include "Rendering/UI.hpp"
 #include "Rendering/UILanguage.hpp"
 #include "Rendering/Renderer.hpp"
+#include "Rendering/DebugDraw.hpp"
 #include "Rendering/Particles.hpp"
 #include "Components/Registry.hpp"
 #include "Components/Components.hpp"
@@ -41,6 +44,10 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 	std::setlocale(LC_ALL, ".UTF8");
 
 	config = launchConfig;
+	const String crashAppName = config.editorMode
+		? String("Nihility Editor")
+		: ConvertString<C>(config.applicationName);
+	CrashHandler::Install(crashAppName.View(), true);
 	scheduler.Initialize();
 
 	bool fileIOStarted = false;
@@ -53,6 +60,7 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 
 	if (!Time::Initialize()) { return FailBoot(); }
 	if (!Logger::Initialize()) { return FailBoot(); }
+	DevConsole::Initialize();
 	Profiler::Initialize();
 	if (!Events::Initialize()) { return FailBoot(); }
 
@@ -122,12 +130,18 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 			NH_PROFILE_CPU_SCOPE("Platform & Input", ProfilerColors::Turquoise);
 			Platform::Update();
 			Input::Update();
+			DevConsole::UpdateInput();
 			Profiler::UpdateInput();
 		}
 
 		if (Input::OnButtonDown(ButtonCode::F11))
 		{
 			Platform::SetFullscreen(!Settings::Fullscreen());
+		}
+
+		if (!UI::HasTextFocus() && Input::OnButtonDown(ButtonCode::F4))
+		{
+			DebugDraw::SetEnabled(!DebugDraw::IsEnabled());
 		}
 
 		{
@@ -162,6 +176,7 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 			config.editorHooks.onUpdate();
 		}
 
+		bool steppedThisFrame = false;
 		if (SceneManager::state == EngineState::Playing)
 		{
 			if (!SceneManager::ShouldPauseForTransition())
@@ -194,8 +209,35 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 		}
 		else if (SceneManager::state == EngineState::Paused)
 		{
-			Input::ClearFixedLatches();
-			//TODO: Pause UI / step controls
+			if (SceneManager::ConsumeStepFrame())
+			{
+				steppedThisFrame = true;
+				DebugDraw::BeginStepFrame();
+				const F32 fixedDt = static_cast<F32>(Time::FixedDeltaTime());
+				SaveSystem::AccumulatePlayTime(fixedDt);
+
+				// Temporarily enter Playing so Physics, PlayerController, Scene, Animation, Particles & Camera advance 1 tick
+				SceneManager::state = EngineState::Playing;
+
+				{
+					NH_PROFILE_CPU_SCOPE("Fixed Update (Step)", ProfilerColors::Carrot);
+					Input::BeginFixedStep();
+					Registry::FixedUpdate();
+					SceneManager::FixedUpdate(fixedDt);
+					Input::EndFixedStep();
+				}
+
+				{
+					NH_PROFILE_CPU_SCOPE("Game Logic (Step)", ProfilerColors::Emerald);
+					ProjectManager::UpdateGameModule();
+					SceneManager::Update();
+				}
+				Registry::SnapshotPreviousTransforms();
+			}
+			else
+			{
+				Input::ClearFixedLatches();
+			}
 		}
 		else
 		{
@@ -206,6 +248,18 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 		{
 			NH_PROFILE_CPU_SCOPE("Registry Update", ProfilerColors::PeterRiver);
 			Registry::Update();
+		}
+
+		if (steppedThisFrame && SceneManager::state == EngineState::Playing)
+		{
+			SceneManager::state = EngineState::Paused;
+		}
+
+		{
+			const bool advanceDebugTimers = (SceneManager::state == EngineState::Playing && !SceneManager::ShouldPauseForTransition()) ||
+				(SceneManager::state == EngineState::Editor);
+			const F32 debugDt = steppedThisFrame ? static_cast<F32>(Time::FixedDeltaTime()) : static_cast<F32>(Time::DeltaTime());
+			DebugDraw::FlushAndSubmit(debugDt, advanceDebugTimers);
 		}
 
 		{
@@ -266,6 +320,7 @@ void Nihility::Shutdown()
 	DiscordRPC::Shutdown();
 	Renderer::Shutdown();
 	Profiler::Shutdown();
+	DevConsole::Shutdown();
 	Platform::Shutdown();
 	Input::Shutdown();
 	Settings::Shutdown();

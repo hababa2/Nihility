@@ -6,6 +6,7 @@
 #include "Core/Settings.hpp"
 #include "Core/File.hpp"
 #include "Core/Events.hpp"
+#include "Core/DevConsole.hpp"
 #include "Rendering/Renderer.hpp"
 
 #ifdef NH_PLATFORM_WINDOWS
@@ -3107,6 +3108,7 @@ void Input::ResetAllToDefaults()
 
 bool Input::GetAction(const StringView& actionName, InputType type)
 {
+	if (DevConsole::WantsKeyboardInput()) { return false; }
 	U64 hash = Hash(actionName);
 	if (Vector<ButtonCode>* codes = actionBindings.Get(hash))
 	{
@@ -3131,6 +3133,7 @@ bool Input::GetAction(const StringView& actionName, InputType type)
 
 F32 Input::GetAxis(const StringView& axisName)
 {
+	if (DevConsole::WantsKeyboardInput()) { return 0.0f; }
 	U64 hash = Hash(axisName);
 	F32 value = 0.0f;
 

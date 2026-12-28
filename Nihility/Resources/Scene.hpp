@@ -236,6 +236,12 @@ public:
 	static void StartPlaying();
 	static void StopPlaying();
 
+	// Single-frame stepping while Paused
+	static void RequestStepFrame(U32 count = 1);
+	static bool ConsumeStepFrame();
+	static U32 PendingStepFrames();
+	static U64 TotalStepCount();
+
 	static void SetPlayOverridePaths(StringView tilemapPath, StringView entitiesPath);
 	static void ClearPlayOverridePaths();
 
@@ -281,6 +287,8 @@ private:
 
 	static Hashmap<String, SceneFactory> sceneFactories;
 	static EngineState state;
+	static U32 pendingStepFrames;
+	static U64 totalStepCount;
 
 	friend class Nihility;
 	friend class ProjectManager;

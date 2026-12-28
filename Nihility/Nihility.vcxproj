@@ -123,6 +123,8 @@
     <ClInclude Include="Core\File.hpp" />
     <ClInclude Include="Core\Function.hpp" />
     <ClInclude Include="Core\Logger.hpp" />
+    <ClInclude Include="Core\CrashHandler.hpp" />
+    <ClInclude Include="Core\DevConsole.hpp" />
     <ClInclude Include="Core\Profiler.hpp" />
     <ClInclude Include="Core\SaveSystem.hpp" />
     <ClInclude Include="Core\Settings.hpp" />
@@ -146,6 +148,7 @@
     <ClInclude Include="Projects\ProjectManager.hpp" />
     <ClInclude Include="Projects\RecentProjects.hpp" />
     <ClInclude Include="Rendering\Buffer.hpp" />
+    <ClInclude Include="Rendering\DebugDraw.hpp" />
     <ClInclude Include="Rendering\Device.hpp" />
     <ClInclude Include="Rendering\FrameArena.hpp" />
     <ClInclude Include="Rendering\Instance.hpp" />
@@ -202,6 +205,8 @@
     <ClCompile Include="Core\Events.cpp" />
     <ClCompile Include="Core\File.cpp" />
     <ClCompile Include="Core\Logger.cpp" />
+    <ClCompile Include="Core\CrashHandler.cpp" />
+    <ClCompile Include="Core\DevConsole.cpp" />
     <ClCompile Include="Core\Profiler.cpp" />
     <ClCompile Include="Core\SaveSystem.cpp" />
     <ClCompile Include="Core\Settings.cpp" />
@@ -221,6 +226,7 @@
     <ClCompile Include="Projects\ProjectManager.cpp" />
     <ClCompile Include="Projects\RecentProjects.cpp" />
     <ClCompile Include="Rendering\Buffer.cpp" />
+    <ClCompile Include="Rendering\DebugDraw.cpp" />
     <ClCompile Include="Rendering\Device.cpp" />
     <ClCompile Include="Rendering\Instance.cpp" />
     <ClCompile Include="Rendering\PhysicalDevice.cpp" />

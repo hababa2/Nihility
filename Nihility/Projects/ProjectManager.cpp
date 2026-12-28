@@ -9,6 +9,7 @@
 #include "Core/Logger.hpp"
 #include "Core/Events.hpp"
 #include "Core/SaveSystem.hpp"
+#include "Core/DevConsole.hpp"
 #include "Platform/Platform.hpp"
 #include "Platform/Input.hpp"
 #include "Platform/DiscordRPC.hpp"
@@ -195,6 +196,7 @@ bool ProjectManager::EnsureGameModuleUpToDate(bool forceRebuild)
 		SaveSystem::UnloadProjectSections();
 		UI::UnloadModuleActions(gameModule.nativeHandle);
 		UILayout::UnloadModuleCallbacks(gameModule.nativeHandle);
+		DevConsole::UnloadModuleCommands(gameModule.nativeHandle);
 		RenderGraph::ClearCustomPasses(true);
 
 		UnloadGameModule(gameModule);
@@ -237,6 +239,7 @@ void ProjectManager::CloseProject()
 	Events::UnloadProjectSubscribers();
 	UI::UnloadModuleActions(gameModule.nativeHandle);
 	UILayout::UnloadModuleCallbacks(gameModule.nativeHandle);
+	DevConsole::UnloadModuleCommands(gameModule.nativeHandle);
 	RenderGraph::ClearCustomPasses(true);
 
 	UnloadGameModule(gameModule);

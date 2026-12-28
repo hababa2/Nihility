@@ -390,7 +390,11 @@ void Physics::Update()
 	{
 		enki::TaskSet physicsTask((U32)rbEntities.size(), [&](enki::TaskSetPartition range, U32)
 		{
-			for (U32 i = range.start; i < range.end; ++i)
+			// Workaround MSVC 14.52 x64 optimizer bug: TaskSetPartition {u32 start, u32 end} is passed in RDX
+			// and widening range.start directly can retain range.end in the upper 32 bits of the index register.
+			const U32 start = static_cast<const volatile U32&>(range.start);
+			const U32 end = static_cast<const volatile U32&>(range.end);
+			for (U32 i = start; i < end; ++i)
 			{
 				U32 id = rbEntities[i];
 				if (!rbView.Matches(id)) { continue; }

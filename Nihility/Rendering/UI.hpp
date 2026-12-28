@@ -867,6 +867,15 @@ public:
 	static void UnregisterAction(const String& name);
 	static void UnloadModuleActions(void* nativeModuleHandle);
 
+	// Reactive programmatic UI data bindings (auto-synced every frame, auto-cleaned on entity destroy / module unload)
+	static void BindCheckbox(Entity checkboxEntity, Function<bool()> getter, bool isProjectScoped = false);
+	static void BindSlider(Entity sliderEntity, Function<F32()> getter, bool isProjectScoped = false);
+	static void BindText(Entity textEntity, Function<String()> getter, bool isProjectScoped = false);
+	static void BindPanelColor(Entity panelEntity, Function<Color()> getter, bool isProjectScoped = false);
+	static void BindHidden(Entity entity, Function<bool()> getter, bool isProjectScoped = false);
+	static void Unbind(Entity entity);
+	static void UnloadProjectBindings();
+
 	static bool IsEditorEntity(U32 entityId);
 	static bool GetViewportBoundsForEntity(U32 entityId, Vector2& outOrigin, Vector2& outSize);
 
@@ -888,6 +897,7 @@ private:
 	static void ResolveUnits();
 	static void UpdateCachedTransforms();
 	static void UpdateInput();
+	static void SyncBindingsAndWidgets();
 	static void UpdateNavigation();
 	static void UpdateLayouts();
 	static void UpdateVisuals();

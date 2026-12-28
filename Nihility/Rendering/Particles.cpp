@@ -468,7 +468,9 @@ void ParticleSystem::Update()
 	{
 		enki::TaskSet particleTask(totalCount, [&](enki::TaskSetPartition range, U32)
 		{
-			for (U32 i = range.start; i < range.end; ++i)
+			const U32 start = static_cast<const volatile U32&>(range.start);
+			const U32 end = static_cast<const volatile U32&>(range.end);
+			for (U32 i = start; i < end; ++i)
 			{
 				StepParticle(particles[i]);
 			}

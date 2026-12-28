@@ -223,6 +223,8 @@ Vector<VkSemaphore> Renderer::renderFinishedSemaphores;
 U32 Renderer::workerThreadCount;
 Vector<WorkerCommandContext> Renderer::workerContexts;
 RenderExtractor Renderer::extractor;
+Vector<SpriteData> Renderer::debugSprites;
+std::mutex Renderer::debugSpritesMutex;
 
 VmaAllocator Renderer::vmaAllocator;
 VkAllocationCallbacks* Renderer::allocationCallbacks;
@@ -613,7 +615,25 @@ void Renderer::EndFrame()
 	{
 		NH_PROFILE_CPU_SCOPE("Sprite Upload", ProfilerColors::Emerald);
 		memcpy(spriteMappedData[frameIndex], activeSprites.data(), spriteCount * sizeof(SpriteData));
-		vmaFlushAllocation(vmaAllocator, spriteAllocations[frameIndex], 0, spriteCount * sizeof(SpriteData));
+	}
+
+	U32 debugSpriteCount = 0;
+	{
+		std::lock_guard<std::mutex> lock(debugSpritesMutex);
+		const U32 maxDebug = (spriteCount < 50000u) ? (50000u - spriteCount) : 0u;
+		debugSpriteCount = Math::Min(static_cast<U32>(debugSprites.Size()), maxDebug);
+		if (debugSpriteCount > 0)
+		{
+			SpriteData* dst = static_cast<SpriteData*>(spriteMappedData[frameIndex]) + spriteCount;
+			memcpy(dst, debugSprites.Data(), debugSpriteCount * sizeof(SpriteData));
+		}
+		debugSprites.Clear();
+	}
+
+	const U32 totalUploadedSprites = spriteCount + debugSpriteCount;
+	if (totalUploadedSprites > 0)
+	{
+		vmaFlushAllocation(vmaAllocator, spriteAllocations[frameIndex], 0, totalUploadedSprites * sizeof(SpriteData));
 	}
 
 	const Matrix4 mainViewProj = GetViewProjectionMatrix();
@@ -632,6 +652,24 @@ void Renderer::EndFrame()
 		vkCmdBindDescriptorSets(primaryCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.vkPipelineLayout, 0, CountOf32(sets), sets, 0, nullptr);
 		vkCmdPushConstants(primaryCmd, shader.vkPipelineLayout, VK_SHADER_STAGE_ALL, 0, sizeof(Matrix4), &viewProj);
 		vkCmdDraw(primaryCmd, 4, spriteCount, 0, 0);
+	};
+
+	auto DrawOverlaySpriteRange = [&](const Matrix4& viewProj, U32 offset, U32 count)
+	{
+		if (count == 0 || !spriteOverlayShader.IsValid()) { return; }
+
+		struct OverlayPush
+		{
+			Matrix4 viewProj;
+			U32 spriteOffset;
+			U32 pad[3]{};
+		} push{ viewProj, offset };
+
+		vkCmdBindPipeline(primaryCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, spriteOverlayShader.vkPipeline);
+		VkDescriptorSet sets[] = { globalBindlessSet, spriteOverlayShader.GetDescriptorSet(1, (U32)frameIndex) };
+		vkCmdBindDescriptorSets(primaryCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, spriteOverlayShader.vkPipelineLayout, 0, CountOf32(sets), sets, 0, nullptr);
+		vkCmdPushConstants(primaryCmd, spriteOverlayShader.vkPipelineLayout, VK_SHADER_STAGE_ALL, 0, sizeof(OverlayPush), &push);
+		vkCmdDraw(primaryCmd, 4, count, 0, 0);
 	};
 
 	struct CompositePushConstants
@@ -762,11 +800,15 @@ void Renderer::EndFrame()
 			if (isEditorCanvas)
 			{
 				Tilemap::RenderCollisionDebug(primaryCmd);
-				DrawSpritesWithShader(spriteOverlayShader, mainViewProj);
+				DrawOverlaySpriteRange(mainViewProj, 0, spriteCount);
 				if (Nihility::EditorHooks().onRenderViewportOverlay)
 				{
 					Nihility::EditorHooks().onRenderViewportOverlay(primaryCmd);
 				}
+			}
+			if (debugSpriteCount > 0)
+			{
+				DrawOverlaySpriteRange(mainViewProj, spriteCount, debugSpriteCount);
 			}
 			viewportTarget.EndRender(primaryCmd);
 		}
@@ -850,6 +892,11 @@ void Renderer::EndFrame()
 				vkCmdPushConstants(primaryCmd, compositeShader.PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
 
 				vkCmdDraw(primaryCmd, 3, 1, 0, 0);
+			}
+
+			if (debugSpriteCount > 0)
+			{
+				DrawOverlaySpriteRange(mainViewProj, spriteCount, debugSpriteCount);
 			}
 		}
 
@@ -2158,6 +2205,12 @@ void Renderer::DrawViewportGrid(VkCommandBuffer_T* cmd, Vector2 camPos, Vector2 
 void Renderer::SubmitSprite(const SpriteData& sprite)
 {
 	extractor.SubmitSprite(sprite);
+}
+
+void Renderer::SubmitDebugSprite(const SpriteData& sprite)
+{
+	std::lock_guard<std::mutex> lock(debugSpritesMutex);
+	debugSprites.Push(sprite);
 }
 
 void Renderer::SetActiveCamera(Entity camera)

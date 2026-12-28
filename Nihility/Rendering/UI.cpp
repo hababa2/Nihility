@@ -6,6 +6,7 @@
 #include "Platform/Input.hpp"
 #include "Core/Time.hpp"
 #include "Core/Settings.hpp"
+#include "Core/DevConsole.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Resources/Font.hpp"
 #include "Rendering/VulkanInclude.hpp"
@@ -181,6 +182,31 @@ void UI::EnsureTextBufferCapacity(U32 frame, U32 requiredChars)
 	textBufferCapacity[frame] = newCapacity;
 }
 
+namespace
+{
+	enum class UIBindingKind : U8
+	{
+		Checkbox = 0,
+		Slider,
+		Text,
+		PanelColor,
+		Hidden
+	};
+
+	struct UIBinding
+	{
+		U32 entityId = U32_MAX;
+		UIBindingKind kind = UIBindingKind::Checkbox;
+		bool isProjectScoped = false;
+		Function<bool()> boolGetter;
+		Function<F32()> floatGetter;
+		Function<String()> textGetter;
+		Function<Color()> colorGetter;
+	};
+
+	Vector<UIBinding> gUIBindings;
+}
+
 void UI::Shutdown()
 {
 	Logger::Trace("Shutting Down UI System...");
@@ -198,6 +224,217 @@ void UI::Shutdown()
 	textShader.Destroy();
 	registeredActions.Clear();
 	deferredUnregisters.Clear();
+	gUIBindings.Clear();
+}
+
+void UI::BindCheckbox(Entity checkboxEntity, Function<bool()> getter, bool isProjectScoped)
+{
+	if (!checkboxEntity.Valid() || !getter) { return; }
+	for (UIBinding& b : gUIBindings)
+	{
+		if (b.entityId == checkboxEntity.Id() && b.kind == UIBindingKind::Checkbox)
+		{
+			b.boolGetter = Move(getter);
+			b.isProjectScoped = isProjectScoped;
+			return;
+		}
+	}
+	UIBinding b{};
+	b.entityId = checkboxEntity.Id();
+	b.kind = UIBindingKind::Checkbox;
+	b.isProjectScoped = isProjectScoped;
+	b.boolGetter = Move(getter);
+	gUIBindings.Push(Move(b));
+}
+
+void UI::BindSlider(Entity sliderEntity, Function<F32()> getter, bool isProjectScoped)
+{
+	if (!sliderEntity.Valid() || !getter) { return; }
+	for (UIBinding& b : gUIBindings)
+	{
+		if (b.entityId == sliderEntity.Id() && b.kind == UIBindingKind::Slider)
+		{
+			b.floatGetter = Move(getter);
+			b.isProjectScoped = isProjectScoped;
+			return;
+		}
+	}
+	UIBinding b{};
+	b.entityId = sliderEntity.Id();
+	b.kind = UIBindingKind::Slider;
+	b.isProjectScoped = isProjectScoped;
+	b.floatGetter = Move(getter);
+	gUIBindings.Push(Move(b));
+}
+
+void UI::BindText(Entity textEntity, Function<String()> getter, bool isProjectScoped)
+{
+	if (!textEntity.Valid() || !getter) { return; }
+	for (UIBinding& b : gUIBindings)
+	{
+		if (b.entityId == textEntity.Id() && b.kind == UIBindingKind::Text)
+		{
+			b.textGetter = Move(getter);
+			b.isProjectScoped = isProjectScoped;
+			return;
+		}
+	}
+	UIBinding b{};
+	b.entityId = textEntity.Id();
+	b.kind = UIBindingKind::Text;
+	b.isProjectScoped = isProjectScoped;
+	b.textGetter = Move(getter);
+	gUIBindings.Push(Move(b));
+}
+
+void UI::BindPanelColor(Entity panelEntity, Function<Color()> getter, bool isProjectScoped)
+{
+	if (!panelEntity.Valid() || !getter) { return; }
+	for (UIBinding& b : gUIBindings)
+	{
+		if (b.entityId == panelEntity.Id() && b.kind == UIBindingKind::PanelColor)
+		{
+			b.colorGetter = Move(getter);
+			b.isProjectScoped = isProjectScoped;
+			return;
+		}
+	}
+	UIBinding b{};
+	b.entityId = panelEntity.Id();
+	b.kind = UIBindingKind::PanelColor;
+	b.isProjectScoped = isProjectScoped;
+	b.colorGetter = Move(getter);
+	gUIBindings.Push(Move(b));
+}
+
+void UI::BindHidden(Entity entity, Function<bool()> getter, bool isProjectScoped)
+{
+	if (!entity.Valid() || !getter) { return; }
+	for (UIBinding& b : gUIBindings)
+	{
+		if (b.entityId == entity.Id() && b.kind == UIBindingKind::Hidden)
+		{
+			b.boolGetter = Move(getter);
+			b.isProjectScoped = isProjectScoped;
+			return;
+		}
+	}
+	UIBinding b{};
+	b.entityId = entity.Id();
+	b.kind = UIBindingKind::Hidden;
+	b.isProjectScoped = isProjectScoped;
+	b.boolGetter = Move(getter);
+	gUIBindings.Push(Move(b));
+}
+
+void UI::Unbind(Entity entity)
+{
+	if (!entity.Valid()) { return; }
+	const U32 targetId = entity.Id();
+	gUIBindings.RemoveAll([targetId](const UIBinding& b) { return b.entityId == targetId; });
+}
+
+void UI::UnloadProjectBindings()
+{
+	gUIBindings.RemoveAll([](const UIBinding& b) { return b.isProjectScoped; });
+}
+
+void UI::SyncBindingsAndWidgets()
+{
+	// 1. Evaluate programmatic data bindings and prune dead entities
+	for (I64 i = static_cast<I64>(gUIBindings.Size()) - 1; i >= 0; --i)
+	{
+		UIBinding& b = gUIBindings[static_cast<U64>(i)];
+		if (!Registry::IsAlive(b.entityId))
+		{
+			gUIBindings.RemoveSwap(static_cast<U64>(i));
+			continue;
+		}
+
+		switch (b.kind)
+		{
+		case UIBindingKind::Checkbox:
+			if (b.boolGetter && Registry::HasComponent<UICheckbox>(b.entityId))
+			{
+				Registry::GetComponent<UICheckbox>(b.entityId).checked = b.boolGetter();
+			}
+			break;
+		case UIBindingKind::Slider:
+			if (b.floatGetter && Registry::HasComponent<UISlider>(b.entityId))
+			{
+				UISlider& sl = Registry::GetComponent<UISlider>(b.entityId);
+				if (!sl.isDragging)
+				{
+					sl.value = Math::Clamp(b.floatGetter(), sl.minValue, sl.maxValue);
+				}
+			}
+			break;
+		case UIBindingKind::Text:
+			if (b.textGetter && Registry::HasComponent<UIText>(b.entityId))
+			{
+				UIText& txt = Registry::GetComponent<UIText>(b.entityId);
+				String next = b.textGetter();
+				if (txt.text != next)
+				{
+					txt.text = Move(next);
+					txt.cachedLayoutWidth = -1.0f;
+				}
+			}
+			break;
+		case UIBindingKind::PanelColor:
+			if (b.colorGetter && Registry::HasComponent<UIPanel>(b.entityId))
+			{
+				const Color nextColor = b.colorGetter();
+				UIPanel& panel = Registry::GetComponent<UIPanel>(b.entityId);
+				const bool colorChanged =
+					panel.color.r != nextColor.r || panel.color.g != nextColor.g ||
+					panel.color.b != nextColor.b || panel.color.a != nextColor.a;
+				if (colorChanged)
+				{
+					panel.color = nextColor;
+					if (Registry::HasComponent<UIInteractable>(b.entityId) &&
+						Registry::GetSet<UIHierarchy>().Has(b.entityId))
+					{
+						const Color textColor = nextColor.GetContrastTextColor();
+						for (Entity child : Registry::GetComponent<UIHierarchy>(b.entityId).children)
+						{
+							if (child.Valid() && Registry::IsAlive(child.Id()) && Registry::HasComponent<UIText>(child.Id()))
+							{
+								Registry::GetComponent<UIText>(child.Id()).color = textColor;
+							}
+						}
+					}
+				}
+			}
+			break;
+		case UIBindingKind::Hidden:
+			if (b.boolGetter)
+			{
+				const bool shouldHide = b.boolGetter();
+				const bool isHidden = Registry::HasComponent<UIHidden>(b.entityId);
+				if (shouldHide && !isHidden) { Registry::AddComponent<UIHidden>(b.entityId); }
+				else if (!shouldHide && isHidden) { Registry::RemoveComponent<UIHidden>(b.entityId); }
+			}
+			break;
+		}
+	}
+
+	// 2. Keep all UICheckbox visuals automatically in sync with their checked state
+	ComponentView<UICheckbox> cbView = Registry::View<UICheckbox>();
+	for (U32 i = 0; i < cbView.Size(); ++i)
+	{
+		const U32 id = cbView.GetEntity(i);
+		const UICheckbox& cb = Registry::GetComponent<UICheckbox>(id);
+		if (Registry::HasComponent<UIPanel>(id))
+		{
+			Registry::GetComponent<UIPanel>(id).color = cb.checked ? cb.checkedColor : cb.uncheckedColor;
+		}
+		if (cb.checkMarkEntity != U32_MAX && Registry::IsAlive(cb.checkMarkEntity) &&
+			Registry::HasComponent<UIPanel>(cb.checkMarkEntity))
+		{
+			Registry::GetComponent<UIPanel>(cb.checkMarkEntity).color.a = cb.checked ? 1.0f : 0.0f;
+		}
+	}
 }
 
 void UI::Update()
@@ -209,6 +446,10 @@ void UI::Update()
 	{
 		NH_PROFILE_CPU_SCOPE("UI::UpdateInput", ProfilerColors::SunFlower);
 		UpdateInput();
+	}
+	{
+		NH_PROFILE_CPU_SCOPE("UI::SyncWidgets", ProfilerColors::Turquoise);
+		SyncBindingsAndWidgets();
 	}
 	{
 		NH_PROFILE_CPU_SCOPE("UI::UpdateLayouts", ProfilerColors::Orange);
@@ -332,6 +573,29 @@ void UI::UnloadModuleActions(void* nativeModuleHandle)
 			deferredUnregisters.RemoveAll([&](const String& pending) { return pending == name; });
 		}
 	}
+
+	gUIBindings.RemoveAll([targetModule](const UIBinding& b) {
+		if (b.isProjectScoped) { return true; }
+		const void* addrs[4] = {
+			b.boolGetter.CodeAddress(),
+			b.floatGetter.CodeAddress(),
+			b.textGetter.CodeAddress(),
+			b.colorGetter.CodeAddress()
+		};
+		for (const void* addr : addrs)
+		{
+			if (!addr) { continue; }
+			HMODULE ownerModule = nullptr;
+			if (GetModuleHandleExW(
+				GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				reinterpret_cast<LPCWSTR>(addr),
+				&ownerModule) && ownerModule == targetModule)
+			{
+				return true;
+			}
+		}
+		return false;
+	});
 }
 
 bool UI::IsEditorEntity(U32 entityId)
@@ -436,6 +700,7 @@ void UI::AttachToParent(Entity child, Entity parent)
 
 bool UI::HasTextFocus()
 {
+	if (DevConsole::WantsKeyboardInput()) { return true; }
 	return focusedEntity != U32_MAX && Registry::IsAlive(focusedEntity) && Registry::HasComponent<UITextInput>(focusedEntity);
 }
 

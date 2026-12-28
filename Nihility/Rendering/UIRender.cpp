@@ -5,6 +5,7 @@
 #include "Platform/Input.hpp"
 #include "Core/Time.hpp"
 #include "Core/Settings.hpp"
+#include "Core/DevConsole.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Resources/Font.hpp"
 #include "Rendering/VulkanInclude.hpp"
@@ -60,10 +61,6 @@ void UI::UpdateVisuals()
 	SparseSet<UIInteractable>& interactSet = Registry::GetSet<UIInteractable>();
 	SparseSet<UIScrollArea>& scrollSet = Registry::GetSet<UIScrollArea>();
 	SparseSet<UIEditorElement>& editorElemSet = Registry::GetSet<UIEditorElement>();
-
-#if !NH_PROFILER_ENABLED
-	if (rectSet.GetDenseEntities().empty()) { return; }
-#endif
 
 	struct RenderItem
 	{
@@ -334,9 +331,7 @@ void UI::UpdateVisuals()
 		}
 	}
 
-#if NH_PROFILER_ENABLED
 	{
-		NH_PROFILE_CPU_SCOPE("UI::ProfilerOverlay", ProfilerColors::Amethyst);
 		struct OverlayCtx
 		{
 			Vector<UIDrawCmd>& commands;
@@ -373,11 +368,7 @@ void UI::UpdateVisuals()
 			projScale, projOffset, fullScissor, fullScissor
 		};
 
-		ProfilerOverlayDrawer drawer{};
-		drawer.ctx = &octx;
-		drawer.windowSize = vp;
-
-		drawer.drawRect = [](void* raw, Vector2 pos, Vector2 size, const Color& color, F32 cornerRadius, F32 borderThickness, const Color& borderColor)
+		auto DrawRectOverlay = [](void* raw, Vector2 pos, Vector2 size, const Color& color, F32 cornerRadius, F32 borderThickness, const Color& borderColor)
 		{
 			if (size.x <= 0.0f || size.y <= 0.0f) { return; }
 			OverlayCtx& c = *static_cast<OverlayCtx*>(raw);
@@ -401,7 +392,7 @@ void UI::UpdateVisuals()
 			c.currentCmd.indexCount += 6;
 		};
 
-		drawer.drawText = [](void* raw, Vector2 pos, Vector2 size, StringView text, F32 fontSize, const Color& color, U8 alignment, bool vCenter)
+		auto DrawTextOverlay = [](void* raw, Vector2 pos, Vector2 size, StringView text, F32 fontSize, const Color& color, U8 alignment, bool vCenter)
 		{
 			if (text.Empty() || !UI::font) { return; }
 			OverlayCtx& c = *static_cast<OverlayCtx*>(raw);
@@ -425,7 +416,28 @@ void UI::UpdateVisuals()
 			);
 		};
 
-		drawer.setClip = [](void* raw, Vector2 pos, Vector2 size)
+		auto MeasureTextOverlay = [](void*, StringView text, F32 fontSize) -> F32
+		{
+			if (text.Empty() || !UI::font) { return 0.0f; }
+			Font& f = *UI::font;
+			const F32 glyphSizeF = static_cast<F32>(f.GlyphSize());
+			if (glyphSizeF <= 0.0f) { return 0.0f; }
+			const F32 scale = fontSize / glyphSizeF;
+			F32 w = 0.0f;
+			U8 prev = 255;
+			for (U64 i = 0; i < text.Size(); ++i)
+			{
+				const C c = text[i];
+				if (!IsPrintableAscii(c)) { continue; }
+				const U8 idx = static_cast<U8>(c - 32);
+				if (prev != 255) { w += f.glyphs[prev - 32].kerning[idx] * scale; }
+				w += f.glyphs[idx].advance * scale;
+				prev = static_cast<U8>(c);
+			}
+			return w;
+		};
+
+		auto SetClipOverlay = [](void* raw, Vector2 pos, Vector2 size)
 		{
 			OverlayCtx& c = *static_cast<OverlayCtx*>(raw);
 			const I32 x0 = Math::Max(0, (I32)Math::Floor(pos.x));
@@ -435,15 +447,39 @@ void UI::UpdateVisuals()
 			c.activeClip = { { (U32)Math::Max(0, x1 - x0), (U32)Math::Max(0, y1 - y0) }, { x0, y0 } };
 		};
 
-		drawer.resetClip = [](void* raw)
+		auto ResetClipOverlay = [](void* raw)
 		{
 			OverlayCtx& c = *static_cast<OverlayCtx*>(raw);
 			c.activeClip = c.fullClip;
 		};
 
-		Profiler::RenderOverlay(drawer);
-	}
+#if NH_PROFILER_ENABLED
+		{
+			NH_PROFILE_CPU_SCOPE("UI::ProfilerOverlay", ProfilerColors::Amethyst);
+			ProfilerOverlayDrawer profDrawer{};
+			profDrawer.ctx = &octx;
+			profDrawer.windowSize = vp;
+			profDrawer.drawRect = DrawRectOverlay;
+			profDrawer.drawText = DrawTextOverlay;
+			profDrawer.setClip = SetClipOverlay;
+			profDrawer.resetClip = ResetClipOverlay;
+			Profiler::RenderOverlay(profDrawer);
+		}
 #endif
+
+		{
+			octx.activeClip = octx.fullClip;
+			DevConsoleOverlayDrawer consoleDrawer{};
+			consoleDrawer.ctx = &octx;
+			consoleDrawer.windowSize = vp;
+			consoleDrawer.drawRect = DrawRectOverlay;
+			consoleDrawer.drawText = DrawTextOverlay;
+			consoleDrawer.measureText = MeasureTextOverlay;
+			consoleDrawer.setClip = SetClipOverlay;
+			consoleDrawer.resetClip = ResetClipOverlay;
+			DevConsole::RenderOverlay(consoleDrawer);
+		}
+	}
 
 	if (currentCmd.indexCount > 0) { commands.Push(currentCmd); }
 

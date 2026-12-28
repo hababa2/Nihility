@@ -11,6 +11,7 @@
 #include "Projects/ProjectManager.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Rendering/RenderGraph.hpp"
+#include "Rendering/DebugDraw.hpp"
 #include "Rendering/UI.hpp"
 #include "Rendering/Particles.hpp"
 #include "Resources/AssetRegistry.hpp"
@@ -45,6 +46,8 @@ String SceneManager::playOverrideEntitiesPath{};
 
 Hashmap<String, SceneManager::SceneFactory> SceneManager::sceneFactories{};
 EngineState SceneManager::state = EngineState::Editor;
+U32 SceneManager::pendingStepFrames = 0;
+U64 SceneManager::totalStepCount = 0;
 
 Entity Scene::CreateSceneEntity(Vector2 position, Vector2 scale, F32 rotation)
 {
@@ -1372,6 +1375,8 @@ bool SceneManager::WriteSceneFile(StringView virtualScenePath, const SceneConfig
 void SceneManager::UnloadActiveScene()
 {
 	CancelTransition();
+	DebugDraw::Clear();
+	pendingStepFrames = 0;
 	hasPendingTransition = false;
 	pendingScene.reset();
 	pendingScenePath.Clear();
@@ -1413,6 +1418,8 @@ void SceneManager::StartPlaying()
 void SceneManager::StopPlaying()
 {
 	CancelTransition();
+	DebugDraw::Clear();
+	pendingStepFrames = 0;
 	ClearPlayOverridePaths();
 	Time::ResetFixedAccumulator();
 	if (activeScene && activeScene->hasStarted)
@@ -1422,6 +1429,22 @@ void SceneManager::StopPlaying()
 	}
 	state = EngineState::Editor;
 }
+
+void SceneManager::RequestStepFrame(U32 count)
+{
+	pendingStepFrames += count;
+}
+
+bool SceneManager::ConsumeStepFrame()
+{
+	if (pendingStepFrames == 0) { return false; }
+	--pendingStepFrames;
+	++totalStepCount;
+	return true;
+}
+
+U32 SceneManager::PendingStepFrames() { return pendingStepFrames; }
+U64 SceneManager::TotalStepCount() { return totalStepCount; }
 
 void SceneManager::SetPlayOverridePaths(StringView tilemapPath, StringView entitiesPath)
 {

@@ -1,5 +1,6 @@
 #include "Nihility.hpp"
 #include "Core/File.hpp"
+#include "Core/CrashHandler.hpp"
 
 #include <fstream>
 #include <string>
@@ -67,6 +68,8 @@ namespace
 
 int main(int argc, char** argv)
 {
+	CrashHandler::Install("Nihility Runtime", true);
+
 	EngineLaunchConfig config{};
 	config.applicationName = L"Nihility Runtime";
 	config.editorMode = false;

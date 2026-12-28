@@ -118,6 +118,7 @@ public:
 	static void DrawViewportGrid(VkCommandBuffer_T* cmd, Vector2 camPos, Vector2 camZoom, F32 tileSize, F32 chunkMult);
 
 	static void SubmitSprite(const SpriteData& sprite);
+	static void SubmitDebugSprite(const SpriteData& sprite);
 
 	static void SetActiveCamera(Entity camera);
 	static Entity ActiveCamera();
@@ -267,6 +268,8 @@ private:
 	static U32 workerThreadCount;
 	static Vector<WorkerCommandContext> workerContexts;
 	static RenderExtractor extractor;
+	static Vector<SpriteData> debugSprites;
+	static std::mutex debugSpritesMutex;
 
 	static VmaAllocator_T* vmaAllocator;
 	static VkAllocationCallbacks* allocationCallbacks;

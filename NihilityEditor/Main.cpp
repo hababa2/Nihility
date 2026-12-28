@@ -1,8 +1,11 @@
 #include "Nihility.hpp"
+#include "Core/CrashHandler.hpp"
 #include "Editor.hpp"
 
 int main(int argc, char** argv)
 {
+	CrashHandler::Install("Nihility Editor", true);
+
 	EngineLaunchConfig config{};
 	config.applicationName = L"Nihility Editor";
 	config.editorMode = true;

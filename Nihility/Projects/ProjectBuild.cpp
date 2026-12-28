@@ -361,6 +361,7 @@ bool ProjectBuilder::GenerateProjectFiles(const Project& project)
 			"      <Optimization>Disabled</Optimization>\n"
 			"      <PreprocessorDefinitions>NH_GAME_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>\n"
 			"      <AdditionalIncludeDirectories>$(NihilityRoot)Nihility;$(NihilityRoot)Lib;$(NihilityRoot)Assets;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>\n"
+			"      <DisableSpecificWarnings>4251</DisableSpecificWarnings>\n"
 			"    </ClCompile>\n"
 			"    <Link>\n"
 			"      <SubSystem>Windows</SubSystem>\n"
@@ -378,6 +379,7 @@ bool ProjectBuilder::GenerateProjectFiles(const Project& project)
 			"      <Optimization>MaxSpeed</Optimization>\n"
 			"      <PreprocessorDefinitions>NDEBUG;NH_GAME_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>\n"
 			"      <AdditionalIncludeDirectories>$(NihilityRoot)Nihility;$(NihilityRoot)Lib;$(NihilityRoot)Assets;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>\n"
+			"      <DisableSpecificWarnings>4251</DisableSpecificWarnings>\n"
 			"    </ClCompile>\n"
 			"    <Link>\n"
 			"      <SubSystem>Windows</SubSystem>\n"
@@ -772,21 +774,37 @@ bool ProjectBuilder::PackageGame(const Project& project, const Path& outputParen
 	const Path vcxproj = project.rootDirectory / (project.config.name + ".vcxproj");
 	if (FileSystem::IsFile(vcxproj))
 	{
-		String buildLog;
-		if (!BuildGameModule(project, 0, true, BuildConfiguration::Release, pkgBinDir, &buildLog))
+		// Build into the project's own bin/ (avoiding /p:OutDir override, which breaks ProjectReference Nihility.lib lookup).
+		// Preserve any existing DLL (e.g. Debug build used by the Editor) and restore it afterward.
+		const Path projectDllPath = project.rootDirectory / "bin" / (project.config.name + ".dll");
+		const Path backupDllPath = project.rootDirectory / "cache" / (project.config.name + "_export_backup.dll");
+		bool hadBackup = false;
+		if (FileSystem::IsFile(projectDllPath))
 		{
+			FileSystem::CreateDirectories(project.rootDirectory / "cache");
+			hadBackup = FileSystem::Copy(projectDllPath, backupDllPath, true);
+		}
+
+		String buildLog;
+		const bool built = BuildGameModule(project, 0, true, BuildConfiguration::Release, {}, &buildLog);
+		if (!built)
+		{
+			if (hadBackup)
+			{
+				FileSystem::Copy(backupDllPath, projectDllPath, true);
+				FileSystem::Remove(backupDllPath);
+			}
 			outLog = "Release game module build failed:\n" + buildLog;
 			return false;
 		}
 
-		for (const DirectoryEntry& entry : FileSystem::ListDirectory(pkgBinDir))
+		const bool copied = CopyOverwrite(projectDllPath, pkgBinDir / (project.config.name + ".dll"));
+		if (hadBackup)
 		{
-			if (!entry.isRegularFile) { continue; }
-			if (entry.path.ExtensionView() != ".dll")
-			{
-				FileSystem::Remove(entry.path);
-			}
+			FileSystem::Copy(backupDllPath, projectDllPath, true);
+			FileSystem::Remove(backupDllPath);
 		}
+		if (!copied) { return false; }
 	}
 	else if (!project.config.moduleBinary.Empty())
 	{
@@ -842,6 +860,31 @@ bool ProjectBuilder::PackageGame(const Project& project, const Path& outputParen
 	if (!CopyDirContents(engineAssetsRoot / "fonts", pkgEngineDir / "fonts")) { return false; }
 	if (!CopyDirContents(engineAssetsRoot / "textures", pkgEngineDir / "textures")) { return false; }
 	if (!CopyDirContents(engineAssetsRoot / "icons", pkgEngineDir / "icons")) { return false; }
+	const Path engineUiSrc = engineAssetsRoot / "ui";
+	if (FileSystem::IsDirectory(engineUiSrc))
+	{
+		for (const DirectoryEntry& entry : FileSystem::WalkDirectory(engineUiSrc))
+		{
+			if (!entry.isRegularFile) { continue; }
+			Path rel = FileSystem::Relative(entry.path, engineUiSrc);
+			if (rel.Empty()) { continue; }
+			if (HashCI(entry.path.ExtensionView()) == ".nhui"_HashCI)
+			{
+				Path outUI = (pkgEngineDir / "ui" / rel).ReplaceExtension(".nhuib");
+				if (outUI.HasParentPath()) { FileSystem::CreateDirectories(outUI.ParentPath()); }
+				String uiErr;
+				if (!UILayout::CompileFileToBinary(entry.path, outUI, &uiErr))
+				{
+					Logger::Warn("ProjectBuilder::PackageGame: failed to compile engine UI '", rel.GenericString(), "': ", uiErr);
+					if (!CopyOverwrite(entry.path, pkgEngineDir / "ui" / rel)) { return false; }
+				}
+			}
+			else
+			{
+				if (!CopyOverwrite(entry.path, pkgEngineDir / "ui" / rel)) { return false; }
+			}
+		}
+	}
 	if (FileSystem::IsFile(engineAssetsRoot / "Settings.cfg"))
 	{
 		if (!CopyOverwrite(engineAssetsRoot / "Settings.cfg", pkgEngineDir / "Settings.cfg")) { return false; }

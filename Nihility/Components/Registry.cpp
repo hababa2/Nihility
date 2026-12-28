@@ -48,7 +48,9 @@ void UpdateSprites()
 
 		enki::TaskSet updateTask((U32)sprites.size(), [&](enki::TaskSetPartition range, U32 threadnum)
 		{
-			for (U32 i = range.start; i < range.end; ++i)
+			const U32 start = static_cast<const volatile U32&>(range.start);
+			const U32 end = static_cast<const volatile U32&>(range.end);
+			for (U32 i = start; i < end; ++i)
 			{
 				U32 id = entities[i];
 
@@ -1263,7 +1265,9 @@ namespace
 			{
 				enki::TaskSet waveTask(parCount, [&wave](enki::TaskSetPartition range, U32)
 				{
-					for (U32 i = range.start; i < range.end; ++i)
+					const U32 start = static_cast<const volatile U32&>(range.start);
+					const U32 end = static_cast<const volatile U32&>(range.end);
+					for (U32 i = start; i < end; ++i)
 					{
 						wave.parallel[i].updateFunc();
 					}

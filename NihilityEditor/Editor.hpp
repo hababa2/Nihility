@@ -36,6 +36,7 @@ class Editor
 		None = 0,
 		Play,
 		Pause,
+		Step,
 		Stop,
 		LaunchRuntime,
 		ReloadModule,
@@ -68,11 +69,13 @@ public:
 
 	static void RequestPlay();
 	static void RequestPause();
+	static void RequestStep();
 	static void RequestStop();
 	static void ProcessPendingTransition();
 
 	static void Play();
 	static void Pause();
+	static void StepFrame();
 	static void Stop();
 
 	static void OnProjectOpened();
@@ -209,6 +212,7 @@ private:
 	static Entity topRightActionsGroup;
 	static Entity playButtonEntity;
 	static Entity pauseButtonEntity;
+	static Entity stepButtonEntity;
 	static Entity stopButtonEntity;
 	static Entity undoButtonEntity;
 	static Entity redoButtonEntity;

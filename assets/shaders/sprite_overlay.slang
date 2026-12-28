@@ -9,6 +9,7 @@ Sampler2D globalTextures[];
 struct PushConstants
 {
 	float4x4 viewProj;
+	uint spriteOffset;
 };
 [[vk::push_constant]] ConstantBuffer<PushConstants> pc;
 
@@ -42,7 +43,7 @@ VertexOutput vertexMain(VertexInput input)
 {
 	VertexOutput output;
 
-	SpriteData data = spriteBuffer[input.instanceID];
+	SpriteData data = spriteBuffer[input.instanceID + pc.spriteOffset];
 
 	float4 worldPos = mul(data.model, float4(quadVertices[input.vertexID], 0.0, 1.0));
 	output.position = mul(pc.viewProj, worldPos);

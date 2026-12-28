@@ -8,6 +8,7 @@
 #include "Resources/Resources.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Rendering/RenderGraph.hpp"
+#include "Rendering/DebugDraw.hpp"
 #include "Rendering/Shader.hpp"
 #include "Platform/Input.hpp"
 #include "Platform/Platform.hpp"
@@ -135,6 +136,7 @@ Entity Editor::playControlsGroup;
 Entity Editor::topRightActionsGroup;
 Entity Editor::playButtonEntity;
 Entity Editor::pauseButtonEntity;
+Entity Editor::stepButtonEntity;
 Entity Editor::stopButtonEntity;
 Entity Editor::undoButtonEntity;
 Entity Editor::redoButtonEntity;
@@ -560,7 +562,7 @@ void Editor::BuildTopBar()
 	topBarTitleText.GetComponent<UIText>().verticalCenter = true;
 	topBarTitleText.AddComponent<UIIgnoreHitTest>();
 
-	playControlsGroup = UI::CreateContainer({ { 0_px, 8_px }, { 296_px, 28_px } }, topBarPanel);
+	playControlsGroup = UI::CreateContainer({ { 0_px, 8_px }, { 356_px, 28_px } }, topBarPanel);
 
 	Button playBtn = UI::CreateButton({ { 0_px, 0_px }, { 64_px, 28_px } }, "Play", ColButtonIdle, playControlsGroup, true, true);
 	playBtn.interactable.onClickName = "Editor_Play";
@@ -572,12 +574,17 @@ void Editor::BuildTopBar()
 	UI::RegisterAction("Editor_Pause", Editor::RequestPause);
 	pauseButtonEntity = pauseBtn.entity;
 
-	Button stopBtn = UI::CreateButton({ { 140_px, 0_px }, { 64_px, 28_px } }, "Stop", ColButtonIdle, playControlsGroup, true, true);
+	Button stepBtn = UI::CreateButton({ { 140_px, 0_px }, { 54_px, 28_px } }, "Step", ColButtonIdle, playControlsGroup, true, true);
+	stepBtn.interactable.onClickName = "Editor_Step";
+	UI::RegisterAction("Editor_Step", Editor::RequestStep);
+	stepButtonEntity = stepBtn.entity;
+
+	Button stopBtn = UI::CreateButton({ { 200_px, 0_px }, { 64_px, 28_px } }, "Stop", ColButtonIdle, playControlsGroup, true, true);
 	stopBtn.interactable.onClickName = "Editor_Stop";
 	UI::RegisterAction("Editor_Stop", Editor::RequestStop);
 	stopButtonEntity = stopBtn.entity;
 
-	Button runBtn = UI::CreateButton({ { 214_px, 0_px }, { 82_px, 28_px } }, "Runtime", { 0.18f, 0.36f, 0.52f, 1.0f }, playControlsGroup, true, true);
+	Button runBtn = UI::CreateButton({ { 274_px, 0_px }, { 82_px, 28_px } }, "Runtime", { 0.18f, 0.36f, 0.52f, 1.0f }, playControlsGroup, true, true);
 	runBtn.interactable.onClickName = "Editor_LaunchRuntime";
 	UI::RegisterAction("Editor_LaunchRuntime", []() {
 		pendingPlayAction = PendingPlayAction::LaunchRuntime;
@@ -790,6 +797,7 @@ void Editor::BuildLeftSidebar()
 	UI::RegisterAction("Editor_ToggleGrid", []() {
 		showGrid = Registry::GetComponent<UICheckbox>(showGridCheckbox.Id()).checked;
 	});
+	UI::BindCheckbox(showGridCheckbox, []() { return showGrid; });
 
 	Entity colRow = UI::CreateContainer({ { 0_px, 0_px }, { 100_pw, 22_px } }, viewSec.body);
 	showCollisionCheckbox = UI::CreateCheckbox({ { 2_px, 2_px }, { 18_px, 18_px } }, "Collisions", false, colRow, true);
@@ -811,6 +819,75 @@ void Editor::BuildLeftSidebar()
 			t.scale = { 1.0f, 1.0f };
 		}
 	});
+
+	CollapsibleSectionEntities debugSec = UI::CreateCollapsibleSection(
+		{ { 0_px, 0_px }, { 100_pw, 26_px } }, "DEBUG", leftProjectScroll.content,
+		false, true, { 0.24f, 0.80f, 0.72f, 1.0f }, true
+	);
+
+	Entity dbgEnRow = UI::CreateContainer({ { 0_px, 0_px }, { 100_pw, 22_px } }, debugSec.body);
+	Entity dbgEnCb = UI::CreateCheckbox({ { 2_px, 2_px }, { 18_px, 18_px } }, "Debug Draw (F4)", DebugDraw::IsEnabled(), dbgEnRow, true);
+	Registry::GetComponent<UICheckbox>(dbgEnCb.Id()).onToggleName = "Editor_ToggleDebugDraw";
+	UI::RegisterAction("Editor_ToggleDebugDraw", [dbgEnCb]() {
+		if (Registry::IsAlive(dbgEnCb.Id()))
+		{
+			DebugDraw::SetEnabled(Registry::GetComponent<UICheckbox>(dbgEnCb.Id()).checked);
+		}
+	});
+	UI::BindCheckbox(dbgEnCb, &DebugDraw::IsEnabled);
+
+	Entity dbgColRow = UI::CreateContainer({ { 0_px, 0_px }, { 100_pw, 22_px } }, debugSec.body);
+	Entity dbgColCb = UI::CreateCheckbox({ { 2_px, 2_px }, { 18_px, 18_px } }, "Show Colliders", DebugDraw::ShowColliders(), dbgColRow, true);
+	Registry::GetComponent<UICheckbox>(dbgColCb.Id()).onToggleName = "Editor_ToggleDebugColliders";
+	UI::RegisterAction("Editor_ToggleDebugColliders", [dbgColCb]() {
+		if (Registry::IsAlive(dbgColCb.Id()))
+		{
+			DebugDraw::SetShowColliders(Registry::GetComponent<UICheckbox>(dbgColCb.Id()).checked);
+		}
+	});
+	UI::BindCheckbox(dbgColCb, &DebugDraw::ShowColliders);
+
+	Entity dbgVelRow = UI::CreateContainer({ { 0_px, 0_px }, { 100_pw, 22_px } }, debugSec.body);
+	Entity dbgVelCb = UI::CreateCheckbox({ { 2_px, 2_px }, { 18_px, 18_px } }, "Show Velocities", DebugDraw::ShowVelocities(), dbgVelRow, true);
+	Registry::GetComponent<UICheckbox>(dbgVelCb.Id()).onToggleName = "Editor_ToggleDebugVelocities";
+	UI::RegisterAction("Editor_ToggleDebugVelocities", [dbgVelCb]() {
+		if (Registry::IsAlive(dbgVelCb.Id()))
+		{
+			DebugDraw::SetShowVelocities(Registry::GetComponent<UICheckbox>(dbgVelCb.Id()).checked);
+		}
+	});
+	UI::BindCheckbox(dbgVelCb, &DebugDraw::ShowVelocities);
+
+	Entity dbgCamRow = UI::CreateContainer({ { 0_px, 0_px }, { 100_pw, 22_px } }, debugSec.body);
+	Entity dbgCamCb = UI::CreateCheckbox({ { 2_px, 2_px }, { 18_px, 18_px } }, "Camera Bounds", DebugDraw::ShowCameraBounds(), dbgCamRow, true);
+	Registry::GetComponent<UICheckbox>(dbgCamCb.Id()).onToggleName = "Editor_ToggleDebugCamBounds";
+	UI::RegisterAction("Editor_ToggleDebugCamBounds", [dbgCamCb]() {
+		if (Registry::IsAlive(dbgCamCb.Id()))
+		{
+			DebugDraw::SetShowCameraBounds(Registry::GetComponent<UICheckbox>(dbgCamCb.Id()).checked);
+		}
+	});
+	UI::BindCheckbox(dbgCamCb, &DebugDraw::ShowCameraBounds);
+
+	Entity tsLbl = UI::CreateText({ { 2_px, 0_px }, { 100_pw, 16_px } }, "Time Scale", 12_px, false, false, ColTextMuted, debugSec.body);
+	tsLbl.AddComponent<UIIgnoreHitTest>();
+
+	Entity tsRow = UI::CreateContainer({ { 0_px, 0_px }, { 100_pw, 24_px } }, debugSec.body);
+	constexpr F64 kTimeScales[] = { 0.25, 0.5, 1.0, 2.0 };
+	constexpr const char* kTimeScaleLabels[] = { ".25x", ".5x", "1x", "2x" };
+	for (U32 ti = 0; ti < CountOf32(kTimeScales); ++ti)
+	{
+		F64 sc = kTimeScales[ti];
+		Button tb = UI::CreateButton({ { static_cast<F32>(ti) * 44.0f, 0_px }, { 40_px, 24_px } }, kTimeScaleLabels[ti], ColButtonIdle, tsRow, true, true);
+		tb.interactable.onClickName = String(FORMAT, "Editor_TimeScale_", ti);
+		UI::RegisterAction(tb.interactable.onClickName, [sc]() {
+			Time::SetTimeScale(sc);
+			SetStatusToast(String(FORMAT, "Time Scale: ", EditorUI::FormatFloat(static_cast<F32>(sc), 2), "x"), false, 2.5);
+		});
+		UI::BindPanelColor(tb.entity, [sc]() {
+			return (Math::Abs(Time::TimeScale() - sc) < 0.01) ? ColButtonActive : ColButtonIdle;
+		});
+	}
 
 	CollapsibleSectionEntities projectSec = UI::CreateCollapsibleSection(
 		{ { 0_px, 0_px }, { 100_pw, 26_px } }, "PROJECT", leftProjectScroll.content,
@@ -1141,7 +1218,7 @@ void Editor::UpdateResponsiveLayout(bool force)
 	SetRectPixels(topBarPanel, 0.0f, 0.0f, winW, TopBarHeight);
 
 	const F32 rightActionsW = 552.0f;
-	const F32 playGroupW = 296.0f;
+	const F32 playGroupW = 356.0f;
 	const F32 rightActionsX = Math::FloorF(Math::Max(12.0f, winW - rightActionsW - 12.0f));
 	const F32 maxPlayX = Math::FloorF(Math::Max(12.0f, rightActionsX - playGroupW - 12.0f));
 	const F32 idealPlayX = Math::FloorF((winW - playGroupW) * 0.5f);
@@ -1595,6 +1672,10 @@ void Editor::Update()
 	}
 	else
 	{
+		if (!UI::HasTextFocus() && Input::OnButtonDown(ButtonCode::F10))
+		{
+			RequestStep();
+		}
 		EndTileTransaction();
 		EndEntityTransaction();
 		draggingLight = false;
@@ -2113,6 +2194,7 @@ void Editor::SyncModeVisibility()
 
 void Editor::RequestPlay() { pendingPlayAction = PendingPlayAction::Play; }
 void Editor::RequestPause() { pendingPlayAction = PendingPlayAction::Pause; }
+void Editor::RequestStep() { pendingPlayAction = PendingPlayAction::Step; }
 void Editor::RequestStop() { pendingPlayAction = PendingPlayAction::Stop; }
 
 void Editor::ProcessPendingTransition()
@@ -2126,6 +2208,7 @@ void Editor::ProcessPendingTransition()
 	{
 	case PendingPlayAction::Play:          { Play(); } break;
 	case PendingPlayAction::Pause:         { Pause(); } break;
+	case PendingPlayAction::Step:          { StepFrame(); } break;
 	case PendingPlayAction::Stop:          { Stop(); } break;
 	case PendingPlayAction::LaunchRuntime: { LaunchRuntime(); } break;
 	case PendingPlayAction::ReloadModule:  { ReloadGameModule(); } break;
@@ -2205,7 +2288,37 @@ void Editor::ExecuteExportGame()
 	{
 		UIText& t = Registry::GetComponent<UIText>(exportStatusText.Id());
 		t.color = ok ? Color{ 0.45f, 0.88f, 0.58f, 1.0f } : Color{ 0.96f, 0.42f, 0.42f, 1.0f };
-		t.text = log;
+
+		String displayMsg = log;
+		if (!ok && log.Size() > 160)
+		{
+			// Extract the first compiler/linker error line if present
+			StringView sv = log.View();
+			String errorLine;
+			U64 pos = 0;
+			while (pos < sv.Size())
+			{
+				U64 nl = sv.Find('\n', pos);
+				if (nl == StringView::Npos) { nl = sv.Size(); }
+				StringView line(sv.Data() + pos, nl - pos);
+				if (line.Find("error ") != StringView::Npos || line.Find("fatal error") != StringView::Npos)
+				{
+					errorLine = String(line);
+					break;
+				}
+				pos = nl + 1;
+			}
+			if (!errorLine.Empty())
+			{
+				displayMsg = "Export failed: " + errorLine + " (see Dev Console ` for full log)";
+			}
+			else
+			{
+				displayMsg = String(sv.Data(), 140) + "... (see Dev Console ` for full log)";
+			}
+		}
+		t.text = Move(displayMsg);
+		t.cachedLayoutWidth = -1.0f;
 	}
 }
 
@@ -2367,6 +2480,38 @@ void Editor::Pause()
 	{
 		SceneManager::SetState(EngineState::Paused);
 		RefreshButtonHighlights();
+		SyncDiscordPresence();
+	}
+}
+
+void Editor::StepFrame()
+{
+	const EngineState st = SceneManager::CurrentState();
+	if (st == EngineState::Editor)
+	{
+		Play();
+		if (SceneManager::CurrentState() == EngineState::Playing)
+		{
+			SceneManager::SetState(EngineState::Paused);
+			SceneManager::RequestStepFrame(1);
+			RefreshButtonHighlights();
+			SyncDiscordPresence();
+		}
+		return;
+	}
+
+	if (st == EngineState::Playing)
+	{
+		SceneManager::SetState(EngineState::Paused);
+		SceneManager::RequestStepFrame(1);
+		RefreshButtonHighlights();
+		SyncDiscordPresence();
+		return;
+	}
+
+	if (st == EngineState::Paused)
+	{
+		SceneManager::RequestStepFrame(1);
 	}
 }
 
@@ -2378,6 +2523,7 @@ void Editor::Stop()
 	}
 
 	SceneManager::ClearPlayOverridePaths();
+	Time::SetTimeScale(1.0);
 	ProjectManager::StopGameModule();
 	SceneManager::UnloadActiveScene();
 	Tilemap::UnloadImmediate();
