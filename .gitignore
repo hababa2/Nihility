@@ -1,12 +1,61 @@
-.vs
+# Visual Studio / IDE
+.vs/
+*.user
+*.suo
+*.sln.docstates
+*.opensdf
+*.sdf
+*.ipch
+*.aps
+*.vc.db
+*.vc.db-shm
+*.vc.db-wal
+*.VC.opendb
+Browse.VC.db*
+.vscode/
+
+# Build Outputs & Intermediates
+bin/
 Bin/
 x64/
+Debug/
+Release/
+builds/
+*.obj
+*.o
+*.pdb
+*.idb
+*.ilk
+*.iobj
+*.ipdb
+*.exp
+*.res
+*.tlog
+*.lastbuildstate
+*.recipe
+*.log
 
-# Cache
+# Engine Runtime, Caches & Diagnostics
 cache/
+crashes/
+saves/
+user/
+Log.txt
+*.dmp
+*.nhshader
+*.nhuib
+*.nhsave
+*.nhsave.bak
+temp_editor.*
+recent_projects.cfg
 
-# temp
+# Local Test Projects
 TilesetTest/
+
+# OS / Misc
+Thumbs.db
+Desktop.ini
+.DS_Store
 
 # Unimported Assets
 *.[bB][mM][pP]
@@ -34,4 +83,4 @@ TilesetTest/
 *.[oO][gG][gG]
 *.[fF][lL][aA][cC]
 
-*.[zZ][iI][pP]
+*.[zZ][iI][pP]
