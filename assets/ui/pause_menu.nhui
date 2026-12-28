@@ -1,0 +1,47 @@
+// Built-in Nihility In-Game Pause Menu (.nhui)
+// Override per-project by placing a custom file at: assets://ui/pause_menu.nhui
+// or calling PauseMenu::SetLayoutPath("assets://ui/my_pause.nhui").
+
+@use "theme.nhui"
+
+panel #pauseRoot | fill viewport | bg #07090ec0
+    TitledCard("PAUSED", 390px, $accent) | anchor center | at -195px -215px
+        tabs #pauseTabs | size 100pw 360px | tabHeight 28px | accent $accent
+            tab "Menu"
+                column | fill | gap 10 | pad 12
+                    ActionButton("Resume", Pause_Resume, $success)
+                    row | height 30px | gap 8
+                        button "Quick Save" | size 48pw 30px | bg $surfaceAlt | border 1 $border | radius 4 | hover | onClick -> Pause_QuickSave
+                        button "Quick Load" | size 48pw 30px | bg $surfaceAlt | border 1 $border | radius 4 | hover | onClick -> Pause_QuickLoad
+                    ActionButton("Restart Scene", Pause_Restart, $surfaceAlt)
+                    ActionButton("Quit", Pause_Quit, $danger)
+                    text #pauseStatus "" | size 100pw 20px | font 12px $textMuted center vcenter | ghost
+                    text #pauseHint "Press Esc or Start to resume" | size 100pw 18px | font 11px $textMuted center vcenter | ghost
+
+            tab "Settings"
+                scroll #settingsScroll | fill | pad 10 | gap 8
+                    section "Audio" | accent $accent | auto
+                        text #masterVolLabel "Master Volume: 100%" | size 100pw 16px | font 11px $textMuted | ghost
+                        slider #masterVol | size 100pw 14px | range 0..1 = 1.0 | onChange -> Pause_MasterVol
+                        text #musicVolLabel "Music Volume: 100%" | size 100pw 16px | font 11px $textMuted | ghost
+                        slider #musicVol | size 100pw 14px | range 0..1 = 1.0 | onChange -> Pause_MusicVol
+                        text #sfxVolLabel "SFX Volume: 100%" | size 100pw 16px | font 11px $textMuted | ghost
+                        slider #sfxVol | size 100pw 14px | range 0..1 = 1.0 | onChange -> Pause_SfxVol
+                        checkbox #muteAll "Mute Audio" | onToggle -> Pause_MuteAll
+
+                    section "Display" | accent $accent | auto
+                        checkbox #fullscreenToggle "Fullscreen" | onToggle -> Pause_Fullscreen
+                        row | height 28px | gap 6
+                            text "FPS Cap" | size 42pw 28px | font 12px $textMuted vcenter | ghost
+                            button "<" | size 28px 26px | bg $surfaceAlt | border 1 $border | radius 4 | hover | onClick -> Pause_FpsPrev
+                            text #fpsCapLabel "120 FPS" | size 30pw 26px | font 12px $textPrimary center vcenter | ghost
+                            button ">" | size 28px 26px | bg $surfaceAlt | border 1 $border | radius 4 | hover | onClick -> Pause_FpsNext
+
+                    ActionButton("Save Settings", Pause_SaveSettings, $accent)
+
+            tab "Controls"
+                column | fill | gap 8 | pad 10
+                    text #rebindPrompt "Click a binding to rebind (Esc cancels)" | size 100pw 18px | font 11px $textMuted center vcenter | ghost
+                    scroll #controlsScroll | size 100pw 252px | pad 6 | gap 6
+                    ActionButton("Reset Controls to Default", Pause_ResetControls, $surfaceAlt)
+

@@ -84,7 +84,10 @@ struct PointLightGPU
 	Vector2 position;
 	F32 radius;
 	F32 intensity;
-	Vector4 color;
+	Vector4 color;      // rgb + a = type (0 = Point, 1 = Spot, 2 = Directional)
+	Vector2 direction;  // normalized world direction
+	F32 cosInner;       // cos(innerAngle) / cos(angularRadius)
+	F32 cosOuter;       // cos(outerAngle) / cos(outerAngularRadius)
 };
 
 enum VkFormat;
@@ -118,6 +121,7 @@ public:
 	static void DrawViewportGrid(VkCommandBuffer_T* cmd, Vector2 camPos, Vector2 camZoom, F32 tileSize, F32 chunkMult);
 
 	static void SubmitSprite(const SpriteData& sprite);
+	static void SubmitShadowSprite(const SpriteData& sprite);
 	static void SubmitDebugSprite(const SpriteData& sprite);
 
 	static void SetActiveCamera(Entity camera);
@@ -268,6 +272,8 @@ private:
 	static U32 workerThreadCount;
 	static Vector<WorkerCommandContext> workerContexts;
 	static RenderExtractor extractor;
+	static Vector<SpriteData> shadowSprites;
+	static std::mutex shadowSpritesMutex;
 	static Vector<SpriteData> debugSprites;
 	static std::mutex debugSpritesMutex;
 

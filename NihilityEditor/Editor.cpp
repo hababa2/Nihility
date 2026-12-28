@@ -1732,6 +1732,10 @@ void Editor::HandleShortcuts()
 			SetEntityHidden(sceneBrowserBackdrop, true);
 			return;
 		}
+		if (SceneManager::CurrentState() != EngineState::Editor)
+		{
+			return;
+		}
 		if (selectedEntityId != U32_MAX || selectedLightEntity != U32_MAX)
 		{
 			selectedEntityId = U32_MAX;

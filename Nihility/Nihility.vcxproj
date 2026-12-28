@@ -160,6 +160,7 @@
     <ClInclude Include="Rendering\RenderTarget.hpp" />
     <ClInclude Include="Rendering\Shader.hpp" />
     <ClInclude Include="Rendering\Swapchain.hpp" />
+    <ClInclude Include="Rendering\PauseMenu.hpp" />
     <ClInclude Include="Rendering\UI.hpp" />
     <ClInclude Include="Rendering\UILanguage.hpp" />
     <ClInclude Include="Rendering\VulkanInclude.hpp" />
@@ -236,6 +237,7 @@
     <ClCompile Include="Rendering\RenderTarget.cpp" />
     <ClCompile Include="Rendering\Shader.cpp" />
     <ClCompile Include="Rendering\Swapchain.cpp" />
+    <ClCompile Include="Rendering\PauseMenu.cpp" />
     <ClCompile Include="Rendering\UI.cpp" />
     <ClCompile Include="Rendering\UILanguage.cpp" />
     <ClCompile Include="Rendering\UILayout.cpp" />

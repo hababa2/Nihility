@@ -61,6 +61,14 @@ struct GameLoadedEvent
 	String sceneName;
 };
 
+struct GamePausedEvent
+{
+};
+
+struct GameResumedEvent
+{
+};
+
 struct ProjectOpenedEvent
 {
 	String projectName;

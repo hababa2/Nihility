@@ -117,6 +117,102 @@ struct NH_API ShadowCaster
 	}
 };
 
+struct NH_API SpotLight
+{
+	Vector3 color{ 1.0f, 0.95f, 0.85f };
+	F32 intensity = 1.5f;
+	F32 radius = 160.0f;
+	F32 directionAngle = 90.0f; // Degrees (0 = right, 90 = down); added to Transform2D::rotation
+	F32 innerAngle = 20.0f;     // Half-angle of full-brightness core (degrees)
+	F32 outerAngle = 38.0f;     // Half-angle of outer falloff edge (degrees)
+	bool enabled = true;
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(color);
+		writer.Write(intensity);
+		writer.Write(radius);
+		writer.Write(directionAngle);
+		writer.Write(innerAngle);
+		writer.Write(outerAngle);
+		writer.Write(enabled);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(color);
+		reader.Read(intensity);
+		reader.Read(radius);
+		reader.Read(directionAngle);
+		reader.Read(innerAngle);
+		reader.Read(outerAngle);
+		reader.Read(enabled);
+	}
+};
+
+struct NH_API DirectionalLight
+{
+	Vector3 color{ 1.0f, 0.96f, 0.88f };
+	F32 intensity = 1.0f;
+	F32 directionAngle = 65.0f; // Degrees: direction light travels (65 = down-right from upper-left)
+	F32 angularRadius = 6.0f;   // Degrees: sun/moon disc half-angle (controls shadow softness)
+	bool enabled = true;
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(color);
+		writer.Write(intensity);
+		writer.Write(directionAngle);
+		writer.Write(angularRadius);
+		writer.Write(enabled);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(color);
+		reader.Read(intensity);
+		reader.Read(directionAngle);
+		reader.Read(angularRadius);
+		reader.Read(enabled);
+	}
+};
+
+enum class LightOccluderShape : U8
+{
+	Box = 0,
+	Circle = 1
+};
+
+struct NH_API LightOccluder
+{
+	Vector2 halfExtents{ 0.5f, 0.5f }; // In world units (scaled by Transform2D::scale * UnitSize)
+	Vector2 offset{ 0.0f, 0.0f };      // Local offset in world units
+	Vector3 absorption{ 0.0f, 0.0f, 0.0f };
+	F32 opacity = 1.0f;
+	LightOccluderShape shape = LightOccluderShape::Box;
+	bool enabled = true;
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(halfExtents);
+		writer.Write(offset);
+		writer.Write(absorption);
+		writer.Write(opacity);
+		writer.Write(shape);
+		writer.Write(enabled);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(halfExtents);
+		reader.Read(offset);
+		reader.Read(absorption);
+		reader.Read(opacity);
+		reader.Read(shape);
+		reader.Read(enabled);
+	}
+};
+
 enum class PlayerEventType : U8
 {
 	Jumped = 0,

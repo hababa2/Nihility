@@ -20,6 +20,7 @@
 #include "Resources/Animation.hpp"
 #include "Rendering/UI.hpp"
 #include "Rendering/UILanguage.hpp"
+#include "Rendering/PauseMenu.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Rendering/DebugDraw.hpp"
 #include "Rendering/Particles.hpp"
@@ -61,6 +62,7 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 	if (!Time::Initialize()) { return FailBoot(); }
 	if (!Logger::Initialize()) { return FailBoot(); }
 	DevConsole::Initialize();
+	PauseMenu::Initialize();
 	Profiler::Initialize();
 	if (!Events::Initialize()) { return FailBoot(); }
 
@@ -143,6 +145,8 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 		{
 			DebugDraw::SetEnabled(!DebugDraw::IsEnabled());
 		}
+
+		PauseMenu::Update();
 
 		{
 			NH_PROFILE_CPU_SCOPE("HotReload & Transitions", ProfilerColors::Silver);
@@ -318,6 +322,7 @@ void Nihility::Shutdown()
 	Resources::Shutdown();
 	Audio::Shutdown();
 	DiscordRPC::Shutdown();
+	PauseMenu::Shutdown();
 	Renderer::Shutdown();
 	Profiler::Shutdown();
 	DevConsole::Shutdown();

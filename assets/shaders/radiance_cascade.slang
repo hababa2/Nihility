@@ -1,5 +1,16 @@
 #include "includes/ShaderTypes.h"
 
+struct LightGPU
+{
+	float2 position;
+	float radius;
+	float intensity;
+	float4 color;      // rgb + a = type (0 = Point, 1 = Spot, 2 = Directional)
+	float2 direction;  // normalized world direction
+	float cosInner;    // cos(angularRadius)
+	float cosOuter;    // cos(outerAngularRadius)
+};
+
 [[vk::binding(0, 0)]] Texture2D<float4> jfaMap;
 [[vk::binding(1, 0)]] Sampler2D<float4> emissiveMap;
 [[vk::binding(2, 0)]] Texture2D<float4> giMaterialMap;
@@ -7,6 +18,7 @@
 [[vk::binding(4, 0)]] RWTexture2D<float4> giShR;
 [[vk::binding(5, 0)]] RWTexture2D<float4> giShG;
 [[vk::binding(6, 0)]] RWTexture2D<float4> giShB;
+[[vk::binding(7, 0)]] StructuredBuffer<LightGPU> lights;
 
 struct PushConstants
 {
@@ -14,8 +26,28 @@ struct PushConstants
 	uint maxCascades;
 	float baseRayLength;
 	float unitsPerTexel;
+	uint lightCount;
+	uint pad0;
+	uint pad1;
+	uint pad2;
 };
 [[vk::push_constant]] PushConstants pc;
+
+float3 EvalDirectionalSky(float2 rayDir)
+{
+	float3 sky = float3(0.0);
+	for (uint i = 0; i < pc.lightCount; ++i)
+	{
+		LightGPU light = lights[i];
+		if ((uint)(light.color.a + 0.5) != 2u) { continue; }
+
+		// Ray marches toward the light source (-light.direction)
+		float align = dot(rayDir, -light.direction);
+		float disk = smoothstep(light.cosOuter, light.cosInner, align);
+		sky += light.color.rgb * light.intensity * disk;
+	}
+	return sky;
+}
 
 static const int BASE_RAYS = 16;
 static const int BASE_RAYS_SHIFT = 4; // log2(16)
@@ -200,10 +232,17 @@ float3 TraceCascadeRay(
 		t += stepSize;
 	}
 
-	if (max(transmittance.r, max(transmittance.g, transmittance.b)) > 0.001 && c < (int)pc.maxCascades - 1)
+	if (max(transmittance.r, max(transmittance.g, transmittance.b)) > 0.001)
 	{
-		float2 upperSpatial = (float2(spatial) + 0.5) * 0.5;
-		rayColor += BilinearReadProbePairAvg(c + 1, upperSpatial, a * 2, W, H) * transmittance;
+		if (c < (int)pc.maxCascades - 1)
+		{
+			float2 upperSpatial = (float2(spatial) + 0.5) * 0.5;
+			rayColor += BilinearReadProbePairAvg(c + 1, upperSpatial, a * 2, W, H) * transmittance;
+		}
+		else if (pc.lightCount > 0u)
+		{
+			rayColor += EvalDirectionalSky(dir) * transmittance;
+		}
 	}
 
 	return rayColor;

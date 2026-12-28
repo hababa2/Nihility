@@ -428,6 +428,7 @@ void Physics::Update()
 
 				const F32 prevVelX = body.velocity.x;
 				const F32 prevVelY = body.velocity.y;
+				const bool wasGrounded = body.isGrounded;
 
 				body.isGrounded = false;
 				body.isTouchingCeiling = false;
@@ -463,24 +464,12 @@ void Physics::Update()
 
 				if (!body.isGrounded && body.velocity.y >= -1e-3f)
 				{
-					const F32 bottomY = transform.position.y + colOffPx.y + colHalfPx.y;
-					const F32 footY = bottomY + 0.5f;
-					const F32 leftX = transform.position.x + colOffPx.x - colHalfPx.x + 0.5f;
-					const F32 rightX = transform.position.x + colOffPx.x + colHalfPx.x - 0.5f;
-					const I32 ty = (I32)Math::FloorF(footY / unitPx);
-					const I32 tx0 = (I32)Math::FloorF(leftX / unitPx);
-					const I32 tx1 = (I32)Math::FloorF(rightX / unitPx);
-					const F32 tileTopY = ty * unitPx;
-					for (I32 tx = tx0; tx <= tx1; ++tx)
+					const F32 snapDist = Math::Abs(prevVelX) * dt + 4.0f;
+					U32 groundHitType = (U32)CollisionType::None;
+					if (Tilemap::ProbeGround(transform, collider, ignoreOneWay, wasGrounded, snapDist, &groundHitType))
 					{
-						U32 underCol = Tilemap::GetTileCollision(tx, ty);
-						const bool solidUnder = (underCol == (U32)CollisionType::Solid || underCol == (U32)CollisionType::Slippery);
-						const bool oneWayUnder = (!ignoreOneWay && underCol == (U32)CollisionType::OneWay && bottomY <= tileTopY + 0.75f);
-						if (solidUnder || oneWayUnder)
-						{
-							body.isGrounded = true;
-							if (underCol == (U32)CollisionType::Slippery) { body.isOnSlippery = true; }
-						}
+						body.isGrounded = true;
+						if (groundHitType == (U32)CollisionType::Slippery) { body.isOnSlippery = true; }
 					}
 				}
 

@@ -34,9 +34,24 @@ enum class CollisionType : U32
 	Slippery = 5,
 	Hazard = 6,
 	Trigger = 7,
+	HalfBottom = 8,
+	HalfTop = 9,
+	HalfLeft = 10,
+	HalfRight = 11,
+	SlopeUpRight = 12,      // '/' floor slope (low left, high right)
+	SlopeUpLeft = 13,       // '\' floor slope (high left, low right)
+	SlopeCeilingRight = 14, // Top-left ceiling wedge
+	SlopeCeilingLeft = 15,  // Top-right ceiling wedge
 
 	Count
 };
+
+inline constexpr bool IsSolidTileCollision(U32 col) noexcept
+{
+	return col == (U32)CollisionType::Solid ||
+		col == (U32)CollisionType::Slippery ||
+		(col >= (U32)CollisionType::HalfBottom && col <= (U32)CollisionType::SlopeCeilingLeft);
+}
 
 static constexpr U16 LegacySingleTextureTile = 0xFFFF;
 static constexpr U16 InvalidTerrainId = 0xFFFF;
@@ -137,6 +152,7 @@ public:
 
 	static bool SweepX(Transform2D& transform, const ColliderAABB& aabb, Vector2& velocity, F32 dt = -1.0f, U32* outHitType = nullptr);
 	static bool SweepY(Transform2D& transform, const ColliderAABB& aabb, Vector2& velocity, F32 dt = -1.0f, bool ignoreOneWay = false, U32* outHitType = nullptr);
+	static bool ProbeGround(Transform2D& transform, const ColliderAABB& aabb, bool ignoreOneWay, bool allowSlopeSnap, F32 maxSnapDistance, U32* outHitType = nullptr);
 
 	static Vector<String> CreateManifest(U32& bufferSize);
 	static void Save(const String& filepath);

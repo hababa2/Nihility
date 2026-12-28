@@ -1,11 +1,14 @@
 #include "includes/ShaderTypes.h"
 
-struct PointLight
+struct LightGPU
 {
 	float2 position;
 	float radius;
 	float intensity;
-	float4 color;
+	float4 color;      // rgb + a = type (0 = Point, 1 = Spot, 2 = Directional)
+	float2 direction;  // normalized world direction
+	float cosInner;    // cos(innerAngle)
+	float cosOuter;    // cos(outerAngle)
 };
 
 struct PushConstants
@@ -16,7 +19,7 @@ struct PushConstants
 };
 [[vk::push_constant]] PushConstants pc;
 
-[[vk::binding(0, 0)]] StructuredBuffer<PointLight> lights;
+[[vk::binding(0, 0)]] StructuredBuffer<LightGPU> lights;
 [[vk::binding(1, 0)]] RWTexture2D<float4> emissiveOutput;
 
 [shader("compute")]
@@ -36,25 +39,40 @@ void main(uint3 threadId : SV_DispatchThreadID)
 
 	for (uint i = 0; i < pc.lightCount; ++i)
 	{
-		PointLight light = lights[i];
+		LightGPU light = lights[i];
+		uint lightType = (uint)(light.color.a + 0.5);
+
+		// Directional lights (type == 2) are evaluated in the Radiance Cascade sky pass
+		if (lightType == 2u) { continue; }
 
 		float minRadius = 24.0;
 		float giRadius = max(light.radius, minRadius);
 
-		float dist = distance(worldPos, light.position);
+		float2 toPixel = worldPos - light.position;
+		float dist = length(toPixel);
 
 		float distToLightEdge = max(dist - giRadius, 0.0) / pc.unitsPerTexel;
 		minLightSDF = min(minLightSDF, distToLightEdge);
 
 		if (dist < giRadius)
 		{
+			float angularWeight = 1.0;
+			if (lightType == 1u)
+			{
+				// Cone (Spot) light: sharp forward-hemisphere cone mask
+				float2 dirToPixel = (dist > 1e-4) ? (toPixel / dist) : light.direction;
+				float cosTheta = dot(dirToPixel, light.direction);
+				angularWeight = smoothstep(light.cosOuter, light.cosInner, cosTheta);
+				if (angularWeight <= 0.001) { continue; }
+			}
+
 			float radiusRatio = light.radius / giRadius;
 			float giIntensity = (light.intensity * radiusRatio * radiusRatio) / (giRadius * 0.25);
 
 			float t = 1.0 - (dist / giRadius);
 			float smoothFalloff = t * t * t;
 
-			accumulatedLight += light.color.rgb * giIntensity * smoothFalloff;
+			accumulatedLight += light.color.rgb * giIntensity * smoothFalloff * angularWeight;
 		}
 	}
 

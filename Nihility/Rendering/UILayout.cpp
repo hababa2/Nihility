@@ -25,6 +25,7 @@ void UI::ResolveUnits()
 	SparseSet<UIHidden>& hiddenSet = Registry::GetSet<UIHidden>();
 	SparseSet<UIIgnoreHitTest>& ignoreHitSet = Registry::GetSet<UIIgnoreHitTest>();
 	SparseSet<UILayoutGroup>& layoutGroupSet = Registry::GetSet<UILayoutGroup>();
+	SparseSet<UICheckbox>& checkboxSet = Registry::GetSet<UICheckbox>();
 	SparseSet<UIEditorElement>& editorElemSet = Registry::GetSet<UIEditorElement>();
 
 	const std::shared_ptr<Font>& defaultFont = UI::font;
@@ -187,14 +188,14 @@ void UI::ResolveUnits()
 					{
 						childRect.resolvedPos.x = group.paddingLeft;
 						childRect.resolvedPos.y = cursor;
-						if (group.stretchCrossAxis) { childRect.resolvedSize.x = innerWidth; }
+						if (group.stretchCrossAxis && !checkboxSet.Has(child.Id())) { childRect.resolvedSize.x = innerWidth; }
 						cursor += childRect.resolvedSize.y;
 					}
 					else
 					{
 						childRect.resolvedPos.x = cursor;
 						childRect.resolvedPos.y = group.paddingTop;
-						if (group.stretchCrossAxis) { childRect.resolvedSize.y = innerHeight; }
+						if (group.stretchCrossAxis && !checkboxSet.Has(child.Id())) { childRect.resolvedSize.y = innerHeight; }
 						cursor += childRect.resolvedSize.x;
 					}
 				}

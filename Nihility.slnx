@@ -1,0 +1,9 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="Nihility/Nihility.vcxproj" Id="52b53cfb-e4c4-4fbf-ac6d-6d15f8ac94d9" />
+  <Project Path="NihilityEditor/NihilityEditor.vcxproj" Id="c317ca7c-f4ff-47cf-bad9-ae91af679906" />
+  <Project Path="NihilityRuntime/NihilityRuntime.vcxproj" Id="7611a672-0474-4303-9e10-a00dffbf82f9" />
+  <Project Path="TilesetTest/TilesetTest.vcxproj" Id="90294ec1-f9b6-4ba9-961d-0acfd27b6a66" />
+</Solution>

@@ -35,8 +35,8 @@ VertexOutput vsMain(VertexInput input)
 [shader("fragment")]
 float4 fsMain(VertexOutput input) : SV_Target
 {
-	// CollisionType::Solid == 1
-	if (input.collisionType == 1u)
+	// CollisionType::Solid == 1, Slippery == 5, Half/Slope tiles == 8..15
+	if (input.collisionType == 1u || input.collisionType == 5u || (input.collisionType >= 8u && input.collisionType <= 15u))
 	{
 		return float4(0.0, 0.0, 0.0, 1.0);
 	}

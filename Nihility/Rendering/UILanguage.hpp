@@ -226,8 +226,8 @@ public:
 	static bool LoadCompiled(StringView virtualPath, CompiledUILayout& outLayout, Vector<Path>* outDependencies = nullptr, String* outError = nullptr);
 
 	// Instantiate a live UI tree from a .nhui / .nhuib file
-	static UIDocument Load(StringView virtualPath, Entity parent = {}, bool noSerialization = false);
-	static UIDocument LoadFromSource(StringView source, Entity parent = {}, bool noSerialization = false, String* outError = nullptr);
+	static UIDocument Load(StringView virtualPath, Entity parent = {}, bool noSerialization = true);
+	static UIDocument LoadFromSource(StringView source, Entity parent = {}, bool noSerialization = true, String* outError = nullptr);
 
 	// Hot reload & disk cache management
 	static U32 PollHotReload(F64 pollIntervalSeconds = 0.25);

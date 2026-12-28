@@ -229,6 +229,55 @@ void DebugDraw::SubmitBuiltInOverlays()
 		}
 	}
 
+	if (showColliders)
+	{
+		ComponentView<LightOccluder> occluders = Registry::View<LightOccluder>();
+		for (U32 i = 0; i < occluders.Size(); ++i)
+		{
+			const U32 id = occluders.GetEntity(i);
+			if (!Registry::IsAlive(id) || Registry::HasComponent<NoSerialization>(id)) { continue; }
+			const LightOccluder& occ = Registry::GetComponent<LightOccluder>(id);
+			if (!occ.enabled) { continue; }
+
+			const Transform2D t = Registry::GetInterpolatedTransform(id);
+			const Vector2 center = t.position + occ.offset * t.scale * unitPx;
+			const Vector2 half = occ.halfExtents * Math::Abs(t.scale) * unitPx;
+			const Color col = (occ.opacity < 0.99f)
+				? Color{ 0.45f, 0.85f, 1.0f, 0.85f }
+				: Color{ 0.95f, 0.42f, 0.85f, 0.90f };
+
+			if (occ.shape == LightOccluderShape::Circle)
+			{
+				Circle(center, Math::Max(half.x, half.y), col, 20, 1.5f, 0.0f);
+			}
+			else
+			{
+				Rect(center, half, col, 1.5f, 0.0f);
+			}
+		}
+
+		ComponentView<SpotLight> spots = Registry::View<SpotLight>();
+		for (U32 i = 0; i < spots.Size(); ++i)
+		{
+			const U32 id = spots.GetEntity(i);
+			if (!Registry::IsAlive(id) || Registry::HasComponent<NoSerialization>(id)) { continue; }
+			const SpotLight& sl = Registry::GetComponent<SpotLight>(id);
+			if (!sl.enabled) { continue; }
+
+			const Transform2D t = Registry::GetInterpolatedTransform(id);
+			constexpr F32 DegToRad = 3.14159265f / 180.0f;
+			const F32 baseRad = t.rotation + sl.directionAngle * DegToRad;
+			const F32 outerRad = Math::Clamp(sl.outerAngle, 2.0f, 90.0f) * DegToRad;
+			const Color col{ 1.0f, 0.86f, 0.35f, 0.85f };
+			const Vector2 leftEnd = t.position + Vector2(std::cos(baseRad - outerRad), std::sin(baseRad - outerRad)) * sl.radius;
+			const Vector2 rightEnd = t.position + Vector2(std::cos(baseRad + outerRad), std::sin(baseRad + outerRad)) * sl.radius;
+			const Vector2 midEnd = t.position + Vector2(std::cos(baseRad), std::sin(baseRad)) * (sl.radius * 0.65f);
+			Line(t.position, leftEnd, col, 1.25f, 0.0f);
+			Line(t.position, rightEnd, col, 1.25f, 0.0f);
+			Arrow(t.position, midEnd, col, 6.0f, 1.25f, 0.0f);
+		}
+	}
+
 	if (showVelocities)
 	{
 		ComponentView<Rigidbody2D> bodies = Registry::View<Rigidbody2D>();

@@ -13,6 +13,7 @@
 #include "Rendering/RenderGraph.hpp"
 #include "Rendering/DebugDraw.hpp"
 #include "Rendering/UI.hpp"
+#include "Rendering/PauseMenu.hpp"
 #include "Rendering/Particles.hpp"
 #include "Resources/AssetRegistry.hpp"
 
@@ -1417,6 +1418,7 @@ void SceneManager::StartPlaying()
 
 void SceneManager::StopPlaying()
 {
+	PauseMenu::Close();
 	CancelTransition();
 	DebugDraw::Clear();
 	pendingStepFrames = 0;

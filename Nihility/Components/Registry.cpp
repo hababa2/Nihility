@@ -158,6 +158,58 @@ void UpdateSprites()
 		Nihility::scheduler.AddTaskSetToPipe(&updateTask);
 		Nihility::scheduler.WaitforTask(&updateTask);
 	}
+
+	// Submit custom LightOccluder entities (shadow-only pass, never drawn to visible albedo)
+	ComponentView<LightOccluder> occView = Registry::View<LightOccluder>();
+	if (occView.Size() > 0)
+	{
+		const F32 unitPx = Tilemap::UnitSize();
+		for (U32 i = 0; i < occView.Size(); ++i)
+		{
+			const U32 id = occView.GetEntity(i);
+			const LightOccluder& occ = Registry::GetComponent<LightOccluder>(id);
+			if (!occ.enabled || occ.opacity <= 0.001f) { continue; }
+
+			const Transform2D transform = Registry::GetInterpolatedTransform(id);
+			const Vector2 scaledOff = occ.offset * transform.scale * unitPx;
+			Vector2 worldPos = transform.position;
+			if (transform.rotation != 0.0f)
+			{
+				const F32 c = std::cos(transform.rotation);
+				const F32 s = std::sin(transform.rotation);
+				worldPos.x += scaledOff.x * c - scaledOff.y * s;
+				worldPos.y += scaledOff.x * s + scaledOff.y * c;
+			}
+			else
+			{
+				worldPos += scaledOff;
+			}
+
+			const Vector2 fullSize = Vector2(
+				Math::Max(1.0f, Math::Abs(occ.halfExtents.x * 2.0f * transform.scale.x * unitPx)),
+				Math::Max(1.0f, Math::Abs(occ.halfExtents.y * 2.0f * transform.scale.y * unitPx))
+			);
+
+			Matrix4 model = Matrix4::Translate(Matrix4(1.0f), Vector3(worldPos, 0.0f));
+			if (transform.rotation != 0.0f)
+			{
+				model = Matrix4::RotateRadians(model, transform.rotation, Vector3(0.0f, 0.0f, 1.0f));
+			}
+			model = Matrix4::Scale(model, Vector3(fullSize, 1.0f));
+
+			SpriteData occData{};
+			occData.model = model;
+			occData.color = Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+			occData.shadowMaterial = Vector4(occ.absorption, Math::Clamp(occ.opacity, 0.0f, 1.0f));
+			occData.uvRect = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+			occData.textureIndex = 0u;
+			occData.normalTextureIndex = Renderer::InvalidBindlessIndex;
+			occData.zIndex = 0u;
+			occData.castShadow = (occ.shape == LightOccluderShape::Circle) ? 3u : 2u;
+
+			Renderer::SubmitShadowSprite(occData);
+		}
+	}
 }
 
 namespace
@@ -1098,6 +1150,30 @@ bool Registry::Initialize()
 		.Field("enabled", "Enabled", &ShadowCaster::enabled)
 		.Field("opacity", "Opacity", &ShadowCaster::opacity, 0.0f, 1.0f, 0.05f)
 		.Field("absorption", "Absorption", &ShadowCaster::absorption, FieldType::Color3);
+
+	ReflectComponent<SpotLight>("SpotLight", "Spot Light (Cone)", "Lighting")
+		.Field("enabled", "Enabled", &SpotLight::enabled)
+		.Field("color", "Color", &SpotLight::color, FieldType::Color3)
+		.Field("intensity", "Intensity", &SpotLight::intensity, 0.1f, 50.0f, 0.5f)
+		.Field("radius", "Radius", &SpotLight::radius, 16.0f, 768.0f, 4.0f)
+		.Field("directionAngle", "Direction (deg)", &SpotLight::directionAngle, -360.0f, 360.0f, 1.0f)
+		.Field("innerAngle", "Inner Angle (deg)", &SpotLight::innerAngle, 1.0f, 89.0f, 1.0f)
+		.Field("outerAngle", "Outer Angle (deg)", &SpotLight::outerAngle, 2.0f, 90.0f, 1.0f);
+
+	ReflectComponent<DirectionalLight>("DirectionalLight", "Directional Light", "Lighting")
+		.Field("enabled", "Enabled", &DirectionalLight::enabled)
+		.Field("color", "Color", &DirectionalLight::color, FieldType::Color3)
+		.Field("intensity", "Intensity", &DirectionalLight::intensity, 0.05f, 20.0f, 0.1f)
+		.Field("directionAngle", "Direction (deg)", &DirectionalLight::directionAngle, -360.0f, 360.0f, 1.0f)
+		.Field("angularRadius", "Softness (deg)", &DirectionalLight::angularRadius, 0.5f, 45.0f, 0.5f);
+
+	ReflectComponent<LightOccluder>("LightOccluder", "Light Occluder", "Lighting")
+		.Field("enabled", "Enabled", &LightOccluder::enabled)
+		.EnumField("shape", "Shape", &LightOccluder::shape, { "Box", "Circle" })
+		.Field("halfExtents", "Half Extents (u)", &LightOccluder::halfExtents, 0.05f, 32.0f, 0.05f)
+		.Field("offset", "Offset (u)", &LightOccluder::offset, -32.0f, 32.0f, 0.05f)
+		.Field("opacity", "Opacity", &LightOccluder::opacity, 0.0f, 1.0f, 0.05f)
+		.Field("absorption", "Absorption", &LightOccluder::absorption, FieldType::Color3);
 
 	ReflectComponent<PlayerController>("PlayerController", "Player Controller", "Gameplay")
 		.Group("Movement")

@@ -348,13 +348,21 @@ void Editor::RebuildCollisionPalette()
 
 	struct ColDef { CollisionType type; Color color; const char* label; };
 	const ColDef defs[] = {
-		{ CollisionType::Solid,     { 0.16f, 0.65f, 0.28f, 1.0f }, "Solid" },
-		{ CollisionType::OneWay,    { 0.78f, 0.72f, 0.16f, 1.0f }, "One-Way" },
-		{ CollisionType::Climbable, { 0.20f, 0.44f, 0.85f, 1.0f }, "Climbable" },
-		{ CollisionType::Fluid,     { 0.14f, 0.68f, 0.76f, 1.0f }, "Fluid" },
-		{ CollisionType::Slippery,  { 0.78f, 0.82f, 0.88f, 1.0f }, "Slippery" },
-		{ CollisionType::Hazard,    { 0.80f, 0.22f, 0.22f, 1.0f }, "Hazard" },
-		{ CollisionType::Trigger,   { 0.68f, 0.24f, 0.76f, 1.0f }, "Trigger" }
+		{ CollisionType::Solid,             { 0.16f, 0.65f, 0.28f, 1.0f }, "Solid" },
+		{ CollisionType::OneWay,            { 0.78f, 0.72f, 0.16f, 1.0f }, "One-Way" },
+		{ CollisionType::Climbable,         { 0.20f, 0.44f, 0.85f, 1.0f }, "Climbable" },
+		{ CollisionType::Fluid,             { 0.14f, 0.68f, 0.76f, 1.0f }, "Fluid" },
+		{ CollisionType::Slippery,          { 0.78f, 0.82f, 0.88f, 1.0f }, "Slippery" },
+		{ CollisionType::Hazard,            { 0.80f, 0.22f, 0.22f, 1.0f }, "Hazard" },
+		{ CollisionType::Trigger,           { 0.68f, 0.24f, 0.76f, 1.0f }, "Trigger" },
+		{ CollisionType::HalfBottom,        { 0.20f, 0.76f, 0.45f, 1.0f }, "Half Bot" },
+		{ CollisionType::HalfTop,           { 0.20f, 0.76f, 0.45f, 1.0f }, "Half Top" },
+		{ CollisionType::HalfLeft,          { 0.20f, 0.76f, 0.45f, 1.0f }, "Half Left" },
+		{ CollisionType::HalfRight,         { 0.20f, 0.76f, 0.45f, 1.0f }, "Half Right" },
+		{ CollisionType::SlopeUpRight,      { 0.46f, 0.78f, 0.22f, 1.0f }, "Slope /" },
+		{ CollisionType::SlopeUpLeft,       { 0.46f, 0.78f, 0.22f, 1.0f }, "Slope \\" },
+		{ CollisionType::SlopeCeilingRight, { 0.46f, 0.78f, 0.22f, 1.0f }, "Ceil /" },
+		{ CollisionType::SlopeCeilingLeft,  { 0.46f, 0.78f, 0.22f, 1.0f }, "Ceil \\" }
 	};
 
 	for (U32 i = 0; i < CountOf32(defs); ++i)
@@ -908,9 +916,17 @@ static const char* CollisionTypeLabel(U32 col)
 	case CollisionType::Climbable: return "Climbable";
 	case CollisionType::Fluid:     return "Fluid";
 	case CollisionType::Slippery:  return "Slippery";
-	case CollisionType::Hazard:    return "Hazard";
-	case CollisionType::Trigger:   return "Trigger";
-	default:                       return "None";
+	case CollisionType::Hazard:            return "Hazard";
+	case CollisionType::Trigger:           return "Trigger";
+	case CollisionType::HalfBottom:        return "Half Bottom";
+	case CollisionType::HalfTop:           return "Half Top";
+	case CollisionType::HalfLeft:          return "Half Left";
+	case CollisionType::HalfRight:         return "Half Right";
+	case CollisionType::SlopeUpRight:      return "Slope /";
+	case CollisionType::SlopeUpLeft:       return "Slope \\";
+	case CollisionType::SlopeCeilingRight: return "Ceil /";
+	case CollisionType::SlopeCeilingLeft:  return "Ceil \\";
+	default:                               return "None";
 	}
 }
 
@@ -924,7 +940,15 @@ static U32 CycleCollisionType(U32 current, I32 dir)
 		(U32)CollisionType::Fluid,
 		(U32)CollisionType::Slippery,
 		(U32)CollisionType::Hazard,
-		(U32)CollisionType::Trigger
+		(U32)CollisionType::Trigger,
+		(U32)CollisionType::HalfBottom,
+		(U32)CollisionType::HalfTop,
+		(U32)CollisionType::HalfLeft,
+		(U32)CollisionType::HalfRight,
+		(U32)CollisionType::SlopeUpRight,
+		(U32)CollisionType::SlopeUpLeft,
+		(U32)CollisionType::SlopeCeilingRight,
+		(U32)CollisionType::SlopeCeilingLeft
 	};
 	constexpr I32 count = (I32)CountOf32(order);
 	I32 idx = 0;

@@ -21,6 +21,7 @@
 #include "Rendering/Particles.hpp"
 #include "Rendering/UI.hpp"
 #include "Rendering/UILanguage.hpp"
+#include "Rendering/PauseMenu.hpp"
 #include "Resources/Resources.hpp"
 #include "Resources/AssetRegistry.hpp"
 #include "Resources/Scene.hpp"
@@ -196,6 +197,7 @@ bool ProjectManager::EnsureGameModuleUpToDate(bool forceRebuild)
 		SaveSystem::UnloadProjectSections();
 		UI::UnloadModuleActions(gameModule.nativeHandle);
 		UILayout::UnloadModuleCallbacks(gameModule.nativeHandle);
+		PauseMenu::UnloadModuleCallbacks(gameModule.nativeHandle);
 		DevConsole::UnloadModuleCommands(gameModule.nativeHandle);
 		RenderGraph::ClearCustomPasses(true);
 
@@ -237,8 +239,10 @@ void ProjectManager::CloseProject()
 	Registry::ClearGameEntities();
 	Registry::UnloadProjectComponents();
 	Events::UnloadProjectSubscribers();
+	PauseMenu::Close();
 	UI::UnloadModuleActions(gameModule.nativeHandle);
 	UILayout::UnloadModuleCallbacks(gameModule.nativeHandle);
+	PauseMenu::UnloadModuleCallbacks(gameModule.nativeHandle);
 	DevConsole::UnloadModuleCommands(gameModule.nativeHandle);
 	RenderGraph::ClearCustomPasses(true);
 

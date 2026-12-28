@@ -240,19 +240,51 @@ void Tilemap::Update()
 					zDepth
 				};
 
-				collisionVertices.Push({ { pos.x, pos.y, pos.z }, typeData });
-				collisionVertices.Push({ { pos.x + tileSize, pos.y, pos.z }, typeData });
-				collisionVertices.Push({ { pos.x + tileSize, pos.y + tileSize, pos.z }, typeData });
-				collisionVertices.Push({ { pos.x, pos.y + tileSize, pos.z }, typeData });
+				const F32 x0 = pos.x;
+				const F32 y0 = pos.y;
+				const F32 x1 = pos.x + tileSize;
+				const F32 y1 = pos.y + tileSize;
+				const F32 xm = pos.x + tileSize * 0.5f;
+				const F32 ym = pos.y + tileSize * 0.5f;
 
-				collisionIndices.Push(vertexOffset + 0);
-				collisionIndices.Push(vertexOffset + 1);
-				collisionIndices.Push(vertexOffset + 2);
-				collisionIndices.Push(vertexOffset + 2);
-				collisionIndices.Push(vertexOffset + 3);
-				collisionIndices.Push(vertexOffset + 0);
+				auto EmitQuad = [&](F32 qx0, F32 qy0, F32 qx1, F32 qy1) {
+					collisionVertices.Push({ { qx0, qy0, pos.z }, typeData });
+					collisionVertices.Push({ { qx1, qy0, pos.z }, typeData });
+					collisionVertices.Push({ { qx1, qy1, pos.z }, typeData });
+					collisionVertices.Push({ { qx0, qy1, pos.z }, typeData });
 
-				vertexOffset += 4;
+					collisionIndices.Push(vertexOffset + 0);
+					collisionIndices.Push(vertexOffset + 1);
+					collisionIndices.Push(vertexOffset + 2);
+					collisionIndices.Push(vertexOffset + 2);
+					collisionIndices.Push(vertexOffset + 3);
+					collisionIndices.Push(vertexOffset + 0);
+					vertexOffset += 4;
+				};
+
+				auto EmitTri = [&](F32 ax, F32 ay, F32 bx, F32 by, F32 cx, F32 cy) {
+					collisionVertices.Push({ { ax, ay, pos.z }, typeData });
+					collisionVertices.Push({ { bx, by, pos.z }, typeData });
+					collisionVertices.Push({ { cx, cy, pos.z }, typeData });
+
+					collisionIndices.Push(vertexOffset + 0);
+					collisionIndices.Push(vertexOffset + 1);
+					collisionIndices.Push(vertexOffset + 2);
+					vertexOffset += 3;
+				};
+
+				switch (static_cast<CollisionType>(collision))
+				{
+				case CollisionType::HalfBottom:        EmitQuad(x0, ym, x1, y1); break;
+				case CollisionType::HalfTop:           EmitQuad(x0, y0, x1, ym); break;
+				case CollisionType::HalfLeft:          EmitQuad(x0, y0, xm, y1); break;
+				case CollisionType::HalfRight:         EmitQuad(xm, y0, x1, y1); break;
+				case CollisionType::SlopeUpRight:      EmitTri(x0, y1, x1, y0, x1, y1); break;
+				case CollisionType::SlopeUpLeft:       EmitTri(x0, y0, x1, y1, x0, y1); break;
+				case CollisionType::SlopeCeilingRight: EmitTri(x0, y0, x1, y0, x0, y1); break;
+				case CollisionType::SlopeCeilingLeft:  EmitTri(x0, y0, x1, y0, x1, y1); break;
+				default:                               EmitQuad(x0, y0, x1, y1); break;
+				}
 			}
 		}
 
@@ -735,128 +767,611 @@ void Tilemap::MarkAllChunksDirty()
 	}
 }
 
+namespace
+{
+	bool GetSubTileAABB(U32 flags, I32 tx, I32 ty, F32 s, F32& minX, F32& minY, F32& maxX, F32& maxY)
+	{
+		const F32 x0 = tx * s;
+		const F32 y0 = ty * s;
+		const F32 x1 = x0 + s;
+		const F32 y1 = y0 + s;
+		const F32 xm = x0 + s * 0.5f;
+		const F32 ym = y0 + s * 0.5f;
+
+		switch (static_cast<CollisionType>(flags))
+		{
+		case CollisionType::Solid:
+		case CollisionType::Slippery:
+			minX = x0; minY = y0; maxX = x1; maxY = y1; return true;
+		case CollisionType::HalfBottom:
+			minX = x0; minY = ym; maxX = x1; maxY = y1; return true;
+		case CollisionType::HalfTop:
+			minX = x0; minY = y0; maxX = x1; maxY = ym; return true;
+		case CollisionType::HalfLeft:
+			minX = x0; minY = y0; maxX = xm; maxY = y1; return true;
+		case CollisionType::HalfRight:
+			minX = xm; minY = y0; maxX = x1; maxY = y1; return true;
+		default:
+			return false;
+		}
+	}
+
+	bool IsFloorSlope(U32 flags)
+	{
+		return flags == (U32)CollisionType::SlopeUpRight || flags == (U32)CollisionType::SlopeUpLeft;
+	}
+
+	bool IsCeilingSlope(U32 flags)
+	{
+		return flags == (U32)CollisionType::SlopeCeilingRight || flags == (U32)CollisionType::SlopeCeilingLeft;
+	}
+
+	// Returns floor slope surface Y for a body with horizontal span [bodyLeft, bodyRight]
+	bool EvalFloorSlopeY(U32 flags, I32 tx, I32 ty, F32 s, F32 bodyLeft, F32 bodyRight, F32& outSurfaceY)
+	{
+		const F32 x0 = tx * s;
+		const F32 x1 = x0 + s;
+		const F32 y0 = ty * s;
+		const F32 y1 = y0 + s;
+
+		if (bodyRight <= x0 || bodyLeft >= x1) { return false; }
+
+		if (flags == (U32)CollisionType::SlopeUpRight)
+		{
+			// '/' slope: highest contact is bodyRight clamped to [x0, x1]
+			const F32 sampleX = Math::Clamp(bodyRight, x0, x1);
+			const F32 u = (sampleX - x0) / s;
+			outSurfaceY = y1 - u * s;
+			return true;
+		}
+		if (flags == (U32)CollisionType::SlopeUpLeft)
+		{
+			// '\' slope: highest contact is bodyLeft clamped to [x0, x1]
+			const F32 sampleX = Math::Clamp(bodyLeft, x0, x1);
+			const F32 u = (sampleX - x0) / s;
+			outSurfaceY = y0 + u * s;
+			return true;
+		}
+		return false;
+	}
+
+	// Returns ceiling slope bottom Y for a body with horizontal span [bodyLeft, bodyRight]
+	bool EvalCeilingSlopeY(U32 flags, I32 tx, I32 ty, F32 s, F32 bodyLeft, F32 bodyRight, F32& outCeilY)
+	{
+		const F32 x0 = tx * s;
+		const F32 x1 = x0 + s;
+		const F32 y0 = ty * s;
+		const F32 y1 = y0 + s;
+
+		if (bodyRight <= x0 || bodyLeft >= x1) { return false; }
+
+		if (flags == (U32)CollisionType::SlopeCeilingRight)
+		{
+			// Top-left wedge: lowest ceiling contact is bodyLeft clamped to [x0, x1]
+			const F32 sampleX = Math::Clamp(bodyLeft, x0, x1);
+			const F32 u = (sampleX - x0) / s;
+			outCeilY = y1 - u * s;
+			return true;
+		}
+		if (flags == (U32)CollisionType::SlopeCeilingLeft)
+		{
+			// Top-right wedge: lowest ceiling contact is bodyRight clamped to [x0, x1]
+			const F32 sampleX = Math::Clamp(bodyRight, x0, x1);
+			const F32 u = (sampleX - x0) / s;
+			outCeilY = y0 + u * s;
+			return true;
+		}
+		return false;
+	}
+}
+
 bool Tilemap::SweepX(Transform2D& transform, const ColliderAABB& aabb, Vector2& velocity, F32 dt, U32* outHitType)
 {
 	if (outHitType) { *outHitType = (U32)CollisionType::None; }
 	const F32 stepDt = (dt >= 0.0f) ? dt : (F32)Time::FixedDeltaTime();
-	F32 amount = velocity.x * stepDt;
+	const F32 amount = velocity.x * stepDt;
 	if (amount == 0.0f) { return false; }
 
 	const F32 tileSize = unitSizePx;
 	const Vector2 halfPx = aabb.halfExtents * Math::Abs(transform.scale) * tileSize;
 	const Vector2 offPx = aabb.offset * transform.scale * tileSize;
 
-	bool movingRight = amount > 0.0f;
-	F32 newX = transform.position.x + amount;
+	const bool movingRight = amount > 0.0f;
+	F32 targetX = transform.position.x + amount;
 
-	static constexpr F32 Inset = 0.01f;
-	F32 topY = transform.position.y + offPx.y + halfPx.y - Inset;
-	F32 bottomY = transform.position.y + offPx.y - halfPx.y + Inset;
+	static constexpr F32 Inset = 0.05f;
+	const F32 prevLeft = transform.position.x + offPx.x - halfPx.x;
+	const F32 prevRight = transform.position.x + offPx.x + halfPx.x;
+	const F32 bodyTop = transform.position.y + offPx.y - halfPx.y + Inset;
+	const F32 bodyBottom = transform.position.y + offPx.y + halfPx.y - Inset;
 
-	I32 startTileY = (I32)Math::FloorF(bottomY / tileSize);
-	I32 endTileY = (I32)Math::FloorF(topY / tileSize);
+	// If moving into a floor slope, compute the lifted Y first so we don't snag on an adjacent top-of-slope floor tile
+	F32 liftedBottom = bodyBottom;
+	if (velocity.y >= -1e-2f)
+	{
+		const F32 nextLeft = targetX + offPx.x - halfPx.x;
+		const F32 nextRight = targetX + offPx.x + halfPx.x;
+		const I32 sMinX = (I32)Math::FloorF(nextLeft / tileSize);
+		const I32 sMaxX = (I32)Math::FloorF(nextRight / tileSize);
+		const I32 footTY = (I32)Math::FloorF((transform.position.y + offPx.y + halfPx.y - 0.05f) / tileSize);
 
-	F32 currentEdgeX = movingRight ?
-		(transform.position.x + offPx.x + halfPx.x) :
-		(transform.position.x + offPx.x - halfPx.x);
+		for (I32 ty = footTY - 1; ty <= footTY; ++ty)
+		{
+			for (I32 tx = sMinX; tx <= sMaxX; ++tx)
+			{
+				const U32 flags = GetTileCollision(tx, ty);
+				if (!IsFloorSlope(flags)) { continue; }
+				F32 surfaceY = 0.0f;
+				if (EvalFloorSlopeY(flags, tx, ty, tileSize, nextLeft, nextRight, surfaceY))
+				{
+					const F32 curBottom = transform.position.y + offPx.y + halfPx.y;
+					const F32 tileBottom = (ty + 1) * tileSize;
+					if (curBottom >= surfaceY - 0.5f && curBottom <= tileBottom + 2.0f)
+					{
+						liftedBottom = Math::Min(liftedBottom, surfaceY - Inset);
+					}
+				}
+			}
+		}
+	}
 
-	F32 leadingEdgeX = currentEdgeX + amount;
+	const F32 checkTop = bodyTop - (bodyBottom - liftedBottom);
+	const I32 startTileY = (I32)Math::FloorF(checkTop / tileSize);
+	const I32 endTileY = (I32)Math::FloorF(liftedBottom / tileSize);
 
-	I32 startTileX = (I32)Math::FloorF(currentEdgeX / tileSize);
-	I32 endTileX = (I32)Math::FloorF(leadingEdgeX / tileSize);
+	const F32 nextLeft = targetX + offPx.x - halfPx.x;
+	const F32 nextRight = targetX + offPx.x + halfPx.x;
+	const I32 startTileX = (I32)Math::FloorF((movingRight ? prevRight : prevLeft) / tileSize);
+	const I32 endTileX = (I32)Math::FloorF((movingRight ? nextRight : nextLeft) / tileSize);
+	const I32 stepX = movingRight ? 1 : -1;
 
-	I32 stepX = movingRight ? 1 : -1;
+	bool hitWall = false;
+	U32 hitFlags = (U32)CollisionType::None;
+	F32 bestX = targetX;
 
 	for (I32 x = startTileX; x != endTileX + stepX; x += stepX)
 	{
 		for (I32 y = startTileY; y <= endTileY; ++y)
 		{
-			U32 flags = GetTileCollision(x, y);
-
-			if (flags == (U32)CollisionType::Solid || flags == (U32)CollisionType::Slippery)
+			const U32 flags = GetTileCollision(x, y);
+			F32 minX, minY, maxX, maxY;
+			if (GetSubTileAABB(flags, x, y, tileSize, minX, minY, maxX, maxY))
 			{
-				if (movingRight) { transform.position.x = (x * tileSize) - halfPx.x - offPx.x; }
-				else { transform.position.x = ((x + 1) * tileSize) + halfPx.x - offPx.x; }
+				// Vertical overlap test against sub-tile AABB
+				if (liftedBottom <= minY || checkTop >= maxY) { continue; }
 
-				if (outHitType) { *outHitType = flags; }
-				velocity.x = 0.0f;
-				return true;
+				if (movingRight)
+				{
+					if (nextRight > minX && prevRight <= minX + 1.0f)
+					{
+						const F32 resolvedX = minX - halfPx.x - offPx.x;
+						if (!hitWall || resolvedX < bestX)
+						{
+							bestX = resolvedX;
+							hitWall = true;
+							hitFlags = flags;
+						}
+					}
+				}
+				else
+				{
+					if (nextLeft < maxX && prevLeft >= maxX - 1.0f)
+					{
+						const F32 resolvedX = maxX + halfPx.x - offPx.x;
+						if (!hitWall || resolvedX > bestX)
+						{
+							bestX = resolvedX;
+							hitWall = true;
+							hitFlags = flags;
+						}
+					}
+				}
+			}
+			else if (IsFloorSlope(flags) || IsCeilingSlope(flags))
+			{
+				// Solid vertical back-wall face of each slope triangle:
+				//   SlopeUpLeft (\) & SlopeCeilingRight -> solid left face at x0 (blocks moving right)
+				//   SlopeUpRight (/) & SlopeCeilingLeft -> solid right face at x1 (blocks moving left)
+				const F32 x0 = x * tileSize;
+				const F32 x1 = x0 + tileSize;
+				const F32 y0 = y * tileSize;
+				const F32 y1 = y0 + tileSize;
+
+				if (liftedBottom <= y0 || checkTop >= y1) { continue; }
+
+				const bool hasLeftWall = (flags == (U32)CollisionType::SlopeUpLeft || flags == (U32)CollisionType::SlopeCeilingRight);
+				const bool hasRightWall = (flags == (U32)CollisionType::SlopeUpRight || flags == (U32)CollisionType::SlopeCeilingLeft);
+
+				if (movingRight && hasLeftWall && nextRight > x0 && prevRight <= x0 + 1.0f)
+				{
+					const F32 resolvedX = x0 - halfPx.x - offPx.x;
+					if (!hitWall || resolvedX < bestX)
+					{
+						bestX = resolvedX;
+						hitWall = true;
+						hitFlags = flags;
+					}
+				}
+				else if (!movingRight && hasRightWall && nextLeft < x1 && prevLeft >= x1 - 1.0f)
+				{
+					const F32 resolvedX = x1 + halfPx.x - offPx.x;
+					if (!hitWall || resolvedX > bestX)
+					{
+						bestX = resolvedX;
+						hitWall = true;
+						hitFlags = flags;
+					}
+				}
 			}
 		}
 	}
 
-	transform.position.x = newX;
-	return false;
+	transform.position.x = bestX;
+	if (hitWall)
+	{
+		if (outHitType) { *outHitType = hitFlags; }
+		velocity.x = 0.0f;
+	}
+
+	// Apply floor slope lift and ceiling slope push at the final X
+	const F32 finalLeft = transform.position.x + offPx.x - halfPx.x;
+	const F32 finalRight = transform.position.x + offPx.x + halfPx.x;
+	const I32 minTX = (I32)Math::FloorF(finalLeft / tileSize);
+	const I32 maxTX = (I32)Math::FloorF(finalRight / tileSize);
+
+	if (velocity.y >= -1e-2f)
+	{
+		const F32 curBottom = transform.position.y + offPx.y + halfPx.y;
+		const I32 footTY = (I32)Math::FloorF((curBottom - 0.05f) / tileSize);
+		F32 bestSurfaceY = curBottom;
+		bool lifted = false;
+
+		for (I32 ty = footTY - 1; ty <= footTY; ++ty)
+		{
+			for (I32 tx = minTX; tx <= maxTX; ++tx)
+			{
+				const U32 flags = GetTileCollision(tx, ty);
+				if (!IsFloorSlope(flags)) { continue; }
+				F32 surfaceY = 0.0f;
+				if (EvalFloorSlopeY(flags, tx, ty, tileSize, finalLeft, finalRight, surfaceY))
+				{
+					const F32 tileBottom = (ty + 1) * tileSize;
+					if (curBottom >= surfaceY && curBottom <= tileBottom + 2.0f)
+					{
+						if (!lifted || surfaceY < bestSurfaceY)
+						{
+							bestSurfaceY = surfaceY;
+							lifted = true;
+						}
+					}
+				}
+			}
+		}
+		if (lifted)
+		{
+			transform.position.y = bestSurfaceY - halfPx.y - offPx.y;
+		}
+	}
+
+	// Ceiling slopes during horizontal movement
+	{
+		const F32 curTop = transform.position.y + offPx.y - halfPx.y;
+		const I32 headTY = (I32)Math::FloorF((curTop + 0.05f) / tileSize);
+		F32 lowestCeilY = curTop;
+		bool pushedDown = false;
+
+		for (I32 ty = headTY; ty <= headTY + 1; ++ty)
+		{
+			for (I32 tx = minTX; tx <= maxTX; ++tx)
+			{
+				const U32 flags = GetTileCollision(tx, ty);
+				if (!IsCeilingSlope(flags)) { continue; }
+				F32 ceilY = 0.0f;
+				if (EvalCeilingSlopeY(flags, tx, ty, tileSize, finalLeft, finalRight, ceilY))
+				{
+					const F32 tileTop = ty * tileSize;
+					if (curTop < ceilY && curTop >= tileTop - 2.0f)
+					{
+						if (!pushedDown || ceilY > lowestCeilY)
+						{
+							lowestCeilY = ceilY;
+							pushedDown = true;
+						}
+					}
+				}
+			}
+		}
+		if (pushedDown)
+		{
+			transform.position.y = lowestCeilY + halfPx.y - offPx.y;
+			if (velocity.y < 0.0f) { velocity.y = 0.0f; }
+		}
+	}
+
+	return hitWall;
 }
 
 bool Tilemap::SweepY(Transform2D& transform, const ColliderAABB& aabb, Vector2& velocity, F32 dt, bool ignoreOneWay, U32* outHitType)
 {
 	if (outHitType) { *outHitType = (U32)CollisionType::None; }
 	const F32 stepDt = (dt >= 0.0f) ? dt : (F32)Time::FixedDeltaTime();
-	F32 amount = velocity.y * stepDt;
+	const F32 amount = velocity.y * stepDt;
 	if (amount == 0.0f) { return false; }
 
 	const F32 tileSize = unitSizePx;
 	const Vector2 halfPx = aabb.halfExtents * Math::Abs(transform.scale) * tileSize;
 	const Vector2 offPx = aabb.offset * transform.scale * tileSize;
 
-	bool movingDown = amount > 0.0f;
-	F32 newY = transform.position.y + amount;
+	const bool movingDown = amount > 0.0f;
+	const F32 targetY = transform.position.y + amount;
 
-	static constexpr F32 Inset = 0.01f;
-	F32 rightX = transform.position.x + offPx.x + halfPx.x - Inset;
-	F32 leftX = transform.position.x + offPx.x - halfPx.x + Inset;
+	static constexpr F32 Inset = 0.05f;
+	const F32 bodyLeft = transform.position.x + offPx.x - halfPx.x + Inset;
+	const F32 bodyRight = transform.position.x + offPx.x + halfPx.x - Inset;
+	const F32 fullLeft = transform.position.x + offPx.x - halfPx.x;
+	const F32 fullRight = transform.position.x + offPx.x + halfPx.x;
 
-	I32 startTileX = (I32)Math::FloorF(leftX / tileSize);
-	I32 endTileX = (I32)Math::FloorF(rightX / tileSize);
+	const F32 prevBottom = transform.position.y + offPx.y + halfPx.y;
+	const F32 prevTop = transform.position.y + offPx.y - halfPx.y;
+	const F32 nextBottom = targetY + offPx.y + halfPx.y;
+	const F32 nextTop = targetY + offPx.y - halfPx.y;
 
-	F32 currentEdgeY = movingDown ?
-		(transform.position.y + offPx.y + halfPx.y) :
-		(transform.position.y + offPx.y - halfPx.y);
+	const I32 startTileX = (I32)Math::FloorF(bodyLeft / tileSize);
+	const I32 endTileX = (I32)Math::FloorF(bodyRight / tileSize);
+	const I32 startTileY = (I32)Math::FloorF((movingDown ? prevBottom : prevTop) / tileSize);
+	const I32 endTileY = (I32)Math::FloorF((movingDown ? nextBottom : nextTop) / tileSize);
+	const I32 stepY = movingDown ? 1 : -1;
 
-	F32 leadingEdgeY = currentEdgeY + amount;
-
-	I32 startTileY = (I32)Math::FloorF(currentEdgeY / tileSize);
-	I32 endTileY = (I32)Math::FloorF(leadingEdgeY / tileSize);
-
-	I32 stepY = movingDown ? 1 : -1;
-
-	auto IsSolidLike = [](U32 f) {
-		return f == (U32)CollisionType::Solid || f == (U32)CollisionType::Slippery;
-	};
+	bool hit = false;
+	U32 hitFlags = (U32)CollisionType::None;
+	F32 bestY = targetY;
 
 	for (I32 y = startTileY; y != endTileY + stepY; y += stepY)
 	{
 		for (I32 x = startTileX; x <= endTileX; ++x)
 		{
-			U32 flags = GetTileCollision(x, y);
+			const U32 flags = GetTileCollision(x, y);
 
-			if (IsSolidLike(flags))
+			F32 minX, minY, maxX, maxY;
+			if (GetSubTileAABB(flags, x, y, tileSize, minX, minY, maxX, maxY))
 			{
-				if (movingDown) { transform.position.y = (y * tileSize) - halfPx.y - offPx.y; }
-				else { transform.position.y = ((y + 1) * tileSize) + halfPx.y - offPx.y; }
+				if (bodyRight <= minX || bodyLeft >= maxX) { continue; }
 
-				if (outHitType) { *outHitType = flags; }
-				velocity.y = 0.0f;
-				return true;
-			}
-			else if (!ignoreOneWay && (flags == (U32)CollisionType::OneWay) && movingDown)
-			{
-				F32 previousBottomY = transform.position.y + offPx.y + halfPx.y;
-				F32 platformTopY = y * tileSize;
-
-				if (previousBottomY <= platformTopY + Inset)
+				if (movingDown)
 				{
-					transform.position.y = platformTopY - halfPx.y - offPx.y;
-					if (outHitType) { *outHitType = flags; }
-					velocity.y = 0.0f;
+					if (nextBottom > minY && prevBottom <= minY + 1.0f)
+					{
+						const F32 resolvedY = minY - halfPx.y - offPx.y;
+						if (!hit || resolvedY < bestY)
+						{
+							bestY = resolvedY;
+							hit = true;
+							hitFlags = flags;
+						}
+					}
+				}
+				else
+				{
+					if (nextTop < maxY && prevTop >= maxY - 1.0f)
+					{
+						const F32 resolvedY = maxY + halfPx.y - offPx.y;
+						if (!hit || resolvedY > bestY)
+						{
+							bestY = resolvedY;
+							hit = true;
+							hitFlags = flags;
+						}
+					}
+				}
+			}
+			else if (!ignoreOneWay && flags == (U32)CollisionType::OneWay && movingDown)
+			{
+				const F32 platformTopY = y * tileSize;
+				if (nextBottom > platformTopY && prevBottom <= platformTopY + 1.0f)
+				{
+					const F32 resolvedY = platformTopY - halfPx.y - offPx.y;
+					if (!hit || resolvedY < bestY)
+					{
+						bestY = resolvedY;
+						hit = true;
+						hitFlags = flags;
+					}
+				}
+			}
+			else if (IsFloorSlope(flags))
+			{
+				if (movingDown)
+				{
+					F32 surfaceY = 0.0f;
+					if (EvalFloorSlopeY(flags, x, y, tileSize, fullLeft, fullRight, surfaceY))
+					{
+						const F32 tileBottom = (y + 1) * tileSize;
+						if (nextBottom >= surfaceY && prevBottom <= tileBottom + 1.5f)
+						{
+							const F32 resolvedY = surfaceY - halfPx.y - offPx.y;
+							if (!hit || resolvedY < bestY)
+							{
+								bestY = resolvedY;
+								hit = true;
+								hitFlags = flags;
+							}
+						}
+					}
+				}
+				else
+				{
+					// Solid flat underside of floor slope at y1
+					const F32 x0 = x * tileSize;
+					const F32 x1 = x0 + tileSize;
+					const F32 y1 = (y + 1) * tileSize;
+					if (bodyRight > x0 && bodyLeft < x1 && nextTop < y1 && prevTop >= y1 - 1.0f)
+					{
+						const F32 resolvedY = y1 + halfPx.y - offPx.y;
+						if (!hit || resolvedY > bestY)
+						{
+							bestY = resolvedY;
+							hit = true;
+							hitFlags = flags;
+						}
+					}
+				}
+			}
+			else if (IsCeilingSlope(flags))
+			{
+				if (!movingDown)
+				{
+					F32 ceilY = 0.0f;
+					if (EvalCeilingSlopeY(flags, x, y, tileSize, fullLeft, fullRight, ceilY))
+					{
+						const F32 tileTop = y * tileSize;
+						if (nextTop <= ceilY && prevTop >= tileTop - 1.5f)
+						{
+							const F32 resolvedY = ceilY + halfPx.y - offPx.y;
+							if (!hit || resolvedY > bestY)
+							{
+								bestY = resolvedY;
+								hit = true;
+								hitFlags = flags;
+							}
+						}
+					}
+				}
+				else
+				{
+					// Solid flat top face of ceiling slope at y0
+					const F32 x0 = x * tileSize;
+					const F32 x1 = x0 + tileSize;
+					const F32 y0 = y * tileSize;
+					if (bodyRight > x0 && bodyLeft < x1 && nextBottom > y0 && prevBottom <= y0 + 1.0f)
+					{
+						const F32 resolvedY = y0 - halfPx.y - offPx.y;
+						if (!hit || resolvedY < bestY)
+						{
+							bestY = resolvedY;
+							hit = true;
+							hitFlags = flags;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	transform.position.y = bestY;
+	if (hit)
+	{
+		if (outHitType) { *outHitType = hitFlags; }
+		velocity.y = 0.0f;
+		return true;
+	}
+	return false;
+}
+
+bool Tilemap::ProbeGround(Transform2D& transform, const ColliderAABB& aabb, bool ignoreOneWay, bool allowSlopeSnap, F32 maxSnapDistance, U32* outHitType)
+{
+	if (outHitType) { *outHitType = (U32)CollisionType::None; }
+
+	const F32 tileSize = unitSizePx;
+	const Vector2 halfPx = aabb.halfExtents * Math::Abs(transform.scale) * tileSize;
+	const Vector2 offPx = aabb.offset * transform.scale * tileSize;
+
+	const F32 bottomY = transform.position.y + offPx.y + halfPx.y;
+	const F32 fullLeft = transform.position.x + offPx.x - halfPx.x;
+	const F32 fullRight = transform.position.x + offPx.x + halfPx.x;
+	const F32 leftX = fullLeft + 0.5f;
+	const F32 rightX = fullRight - 0.5f;
+
+	const I32 tx0 = (I32)Math::FloorF(leftX / tileSize);
+	const I32 tx1 = (I32)Math::FloorF(rightX / tileSize);
+	const I32 tyFoot = (I32)Math::FloorF((bottomY + 0.75f) / tileSize);
+	const I32 tyMax = allowSlopeSnap
+		? (I32)Math::FloorF((bottomY + Math::Max(1.0f, maxSnapDistance)) / tileSize)
+		: tyFoot;
+
+	// 1. Check direct contact with solid/half/one-way/slope surfaces within 0.75px
+	for (I32 ty = tyFoot - 1; ty <= tyFoot; ++ty)
+	{
+		for (I32 tx = tx0; tx <= tx1; ++tx)
+		{
+			const U32 col = GetTileCollision(tx, ty);
+			F32 minX, minY, maxX, maxY;
+			if (GetSubTileAABB(col, tx, ty, tileSize, minX, minY, maxX, maxY))
+			{
+				if (rightX > minX && leftX < maxX && bottomY >= minY - 0.75f && bottomY <= minY + 1.0f)
+				{
+					if (outHitType) { *outHitType = col; }
+					return true;
+				}
+			}
+			else if (!ignoreOneWay && col == (U32)CollisionType::OneWay)
+			{
+				const F32 topY = ty * tileSize;
+				if (bottomY >= topY - 0.75f && bottomY <= topY + 0.75f)
+				{
+					if (outHitType) { *outHitType = col; }
+					return true;
+				}
+			}
+			else if (IsFloorSlope(col))
+			{
+				F32 surfaceY = 0.0f;
+				if (EvalFloorSlopeY(col, tx, ty, tileSize, fullLeft, fullRight, surfaceY))
+				{
+					if (bottomY >= surfaceY - 1.0f && bottomY <= surfaceY + 1.5f)
+					{
+						if (outHitType) { *outHitType = col; }
+						return true;
+					}
+				}
+			}
+			else if (IsCeilingSlope(col))
+			{
+				const F32 x0 = tx * tileSize;
+				const F32 x1 = x0 + tileSize;
+				const F32 topY = ty * tileSize;
+				if (rightX > x0 && leftX < x1 && bottomY >= topY - 0.75f && bottomY <= topY + 1.0f)
+				{
+					if (outHitType) { *outHitType = col; }
 					return true;
 				}
 			}
 		}
 	}
 
-	transform.position.y = newY;
+	// 2. Smooth downward slope snap when walking down a slope
+	if (allowSlopeSnap && maxSnapDistance > 0.0f)
+	{
+		F32 bestSnapY = bottomY + maxSnapDistance + 1.0f;
+		U32 snapType = (U32)CollisionType::None;
+		bool foundSnap = false;
+
+		for (I32 ty = tyFoot; ty <= tyMax; ++ty)
+		{
+			for (I32 tx = tx0; tx <= tx1; ++tx)
+			{
+				const U32 col = GetTileCollision(tx, ty);
+				if (!IsFloorSlope(col)) { continue; }
+				F32 surfaceY = 0.0f;
+				if (EvalFloorSlopeY(col, tx, ty, tileSize, fullLeft, fullRight, surfaceY))
+				{
+					if (surfaceY >= bottomY - 0.5f && surfaceY <= bottomY + maxSnapDistance && surfaceY < bestSnapY)
+					{
+						bestSnapY = surfaceY;
+						snapType = col;
+						foundSnap = true;
+					}
+				}
+			}
+		}
+
+		if (foundSnap)
+		{
+			transform.position.y = bestSnapY - halfPx.y - offPx.y;
+			if (outHitType) { *outHitType = snapType; }
+			return true;
+		}
+	}
+
 	return false;
 }
 

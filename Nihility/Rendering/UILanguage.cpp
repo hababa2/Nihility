@@ -2294,6 +2294,17 @@ bool UIDocument::InstantiateFromCompiled(const CompiledUILayout& compiled)
 			sc.scrollSpeed = n.scrollSpeed;
 			if (n.padTop > 0.0f) { sc.padding = n.padTop; sc.scrollOffset.y = sc.padding; }
 			sc.showScrollbar = (n.flags & UINodeFlags::ShowScrollbar) != 0;
+
+			// Automatically lay out children vertically inside scroll content so they stack cleanly
+			UILayoutGroup& contentLayout = sa.content.AddComponent<UILayoutGroup>();
+			contentLayout.direction = UILayoutGroup::Direction::Vertical;
+			contentLayout.spacing = n.spacing;
+			contentLayout.paddingTop = 0.0f;
+			contentLayout.paddingBottom = 0.0f;
+			contentLayout.paddingLeft = n.padLeft;
+			contentLayout.paddingRight = sc.showScrollbar ? Math::Max(n.padRight, 12.0f) : n.padRight;
+			contentLayout.stretchCrossAxis = true;
+			contentLayout.resizeToFit = true;
 		} break;
 
 		case UINodeKind::Window:
@@ -2477,7 +2488,40 @@ bool UIDocument::InstantiateFromCompiled(const CompiledUILayout& compiled)
 		}
 	}
 
-	UI::RebuildZOrder();
+	// Assign hierarchical Z-order to this document's own roots without clobbering other UI roots
+	auto AssignDocZ = [](auto& self, U32 id, U32 z) -> void
+	{
+		if (Registry::HasComponent<UIRect>(id))
+		{
+			UIRect& r = Registry::GetComponent<UIRect>(id);
+			if (r.zIndex < z) { r.zIndex = z; }
+			z = r.zIndex;
+		}
+		if (Registry::GetSet<UIHierarchy>().Has(id))
+		{
+			for (Entity child : Registry::GetComponent<UIHierarchy>(id).children)
+			{
+				if (child.Valid() && Registry::IsAlive(child.Id()))
+				{
+					self(self, child.Id(), z + 1);
+				}
+			}
+		}
+	};
+
+	for (Entity root : rootEntities)
+	{
+		if (root.Valid() && Registry::IsAlive(root.Id()))
+		{
+			U32 baseZ = 0;
+			if (parentEntity.Valid() && Registry::IsAlive(parentEntity.Id()) && Registry::HasComponent<UIRect>(parentEntity.Id()))
+			{
+				baseZ = Registry::GetComponent<UIRect>(parentEntity.Id()).zIndex + 1;
+			}
+			AssignDocZ(AssignDocZ, root.Id(), baseZ);
+		}
+	}
+
 	return !rootEntities.Empty();
 }
 

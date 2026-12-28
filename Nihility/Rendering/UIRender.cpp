@@ -660,17 +660,26 @@ void UI::Render(VkCommandBuffer cmd)
 	if (commands.Empty()) { return; }
 
 	const Vector2 vp = WindowSize();
+	I32 vpOffX = 0;
+	I32 vpOffY = 0;
+	if (!Nihility::IsEditorMode())
+	{
+		const Vector4 area = Renderer::RenderArea();
+		vpOffX = (I32)area.x;
+		vpOffY = (I32)area.y;
+	}
+
 	bool hasAppliedScissor = false;
 	VkRect2D lastPhysicalScissor{};
 
 	auto ApplyScissor = [&](const Scissor& virtualScissor) {
 		VkRect2D physicalScissor{};
 
-		physicalScissor.offset.x = Math::Max(0, (I32)virtualScissor.offset.x);
-		physicalScissor.offset.y = Math::Max(0, (I32)virtualScissor.offset.y);
+		physicalScissor.offset.x = Math::Max(0, vpOffX + (I32)virtualScissor.offset.x);
+		physicalScissor.offset.y = Math::Max(0, vpOffY + (I32)virtualScissor.offset.y);
 
-		I32 right = Math::Min((I32)vp.x, (I32)(virtualScissor.offset.x + virtualScissor.extent.x));
-		I32 bottom = Math::Min((I32)vp.y, (I32)(virtualScissor.offset.y + virtualScissor.extent.y));
+		I32 right = Math::Min(vpOffX + (I32)vp.x, vpOffX + (I32)(virtualScissor.offset.x + virtualScissor.extent.x));
+		I32 bottom = Math::Min(vpOffY + (I32)vp.y, vpOffY + (I32)(virtualScissor.offset.y + virtualScissor.extent.y));
 
 		physicalScissor.extent.width = Math::Max(0, right - physicalScissor.offset.x);
 		physicalScissor.extent.height = Math::Max(0, bottom - physicalScissor.offset.y);

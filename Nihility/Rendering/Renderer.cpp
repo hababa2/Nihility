@@ -223,6 +223,8 @@ Vector<VkSemaphore> Renderer::renderFinishedSemaphores;
 U32 Renderer::workerThreadCount;
 Vector<WorkerCommandContext> Renderer::workerContexts;
 RenderExtractor Renderer::extractor;
+Vector<SpriteData> Renderer::shadowSprites;
+std::mutex Renderer::shadowSpritesMutex;
 Vector<SpriteData> Renderer::debugSprites;
 std::mutex Renderer::debugSpritesMutex;
 
@@ -592,7 +594,10 @@ void Renderer::EndFrame()
 	const bool editorMode = Nihility::IsEditorMode();
 	const bool inEditorState = (editorMode && state == EngineState::Editor);
 	const bool isEditorCanvas = (inEditorState && !editorLightingPreview);
-	const U32 sceneLightCount = Registry::View<PointLight>().Size();
+	const U32 sceneLightCount =
+		Registry::View<PointLight>().Size() +
+		Registry::View<SpotLight>().Size() +
+		Registry::View<DirectionalLight>().Size();
 	const bool runGI = !inProjectHub && sceneLightCount > 0 && !isEditorCanvas;
 
 	if (editorMode && hasViewportTarget && !inProjectHub && Nihility::EditorHooks().getViewportSize)
@@ -617,20 +622,34 @@ void Renderer::EndFrame()
 		memcpy(spriteMappedData[frameIndex], activeSprites.data(), spriteCount * sizeof(SpriteData));
 	}
 
+	U32 shadowSpriteCount = 0;
+	{
+		std::lock_guard<std::mutex> lock(shadowSpritesMutex);
+		const U32 maxShadow = (spriteCount < 50000u) ? (50000u - spriteCount) : 0u;
+		shadowSpriteCount = Math::Min(static_cast<U32>(shadowSprites.Size()), maxShadow);
+		if (shadowSpriteCount > 0)
+		{
+			SpriteData* dst = static_cast<SpriteData*>(spriteMappedData[frameIndex]) + spriteCount;
+			memcpy(dst, shadowSprites.Data(), shadowSpriteCount * sizeof(SpriteData));
+		}
+		shadowSprites.Clear();
+	}
+
+	const U32 debugSpriteOffset = spriteCount + shadowSpriteCount;
 	U32 debugSpriteCount = 0;
 	{
 		std::lock_guard<std::mutex> lock(debugSpritesMutex);
-		const U32 maxDebug = (spriteCount < 50000u) ? (50000u - spriteCount) : 0u;
+		const U32 maxDebug = (debugSpriteOffset < 50000u) ? (50000u - debugSpriteOffset) : 0u;
 		debugSpriteCount = Math::Min(static_cast<U32>(debugSprites.Size()), maxDebug);
 		if (debugSpriteCount > 0)
 		{
-			SpriteData* dst = static_cast<SpriteData*>(spriteMappedData[frameIndex]) + spriteCount;
+			SpriteData* dst = static_cast<SpriteData*>(spriteMappedData[frameIndex]) + debugSpriteOffset;
 			memcpy(dst, debugSprites.Data(), debugSpriteCount * sizeof(SpriteData));
 		}
 		debugSprites.Clear();
 	}
 
-	const U32 totalUploadedSprites = spriteCount + debugSpriteCount;
+	const U32 totalUploadedSprites = debugSpriteOffset + debugSpriteCount;
 	if (totalUploadedSprites > 0)
 	{
 		vmaFlushAllocation(vmaAllocator, spriteAllocations[frameIndex], 0, totalUploadedSprites * sizeof(SpriteData));
@@ -643,15 +662,16 @@ void Renderer::EndFrame()
 	Vector2 screenWorldSize{ (F32)TargetRenderWidth, (F32)TargetRenderHeight };
 	GetScreenWorldBounds(screenWorldMin, screenWorldSize);
 
-	auto DrawSpritesWithShader = [&](const Shader& shader, const Matrix4& viewProj)
+	auto DrawSpritesWithShader = [&](const Shader& shader, const Matrix4& viewProj, U32 countOverride = U32_MAX)
 	{
-		if (spriteCount == 0 || !shader.IsValid()) { return; }
+		const U32 drawCount = (countOverride == U32_MAX) ? spriteCount : countOverride;
+		if (drawCount == 0 || !shader.IsValid()) { return; }
 
 		vkCmdBindPipeline(primaryCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.vkPipeline);
 		VkDescriptorSet sets[] = { globalBindlessSet, shader.GetDescriptorSet(1, (U32)frameIndex) };
 		vkCmdBindDescriptorSets(primaryCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.vkPipelineLayout, 0, CountOf32(sets), sets, 0, nullptr);
 		vkCmdPushConstants(primaryCmd, shader.vkPipelineLayout, VK_SHADER_STAGE_ALL, 0, sizeof(Matrix4), &viewProj);
-		vkCmdDraw(primaryCmd, 4, spriteCount, 0, 0);
+		vkCmdDraw(primaryCmd, 4, drawCount, 0, 0);
 	};
 
 	auto DrawOverlaySpriteRange = [&](const Matrix4& viewProj, U32 offset, U32 count)
@@ -724,7 +744,7 @@ void Renderer::EndFrame()
 				NH_PROFILE_GPU_SCOPE(primaryCmd, "GI Material & Shadows", ProfilerColors::Amethyst);
 				giMaterialTarget.StartRender(primaryCmd, { 0.0f, 0.0f, 0.0f, 0.0f });
 				Tilemap::CreateCollisionMask(primaryCmd);
-				DrawSpritesWithShader(spriteShadowShader, giWorldViewProj);
+				DrawSpritesWithShader(spriteShadowShader, giWorldViewProj, spriteCount + shadowSpriteCount);
 				giMaterialTarget.EndRender(primaryCmd);
 			}
 
@@ -808,7 +828,7 @@ void Renderer::EndFrame()
 			}
 			if (debugSpriteCount > 0)
 			{
-				DrawOverlaySpriteRange(mainViewProj, spriteCount, debugSpriteCount);
+				DrawOverlaySpriteRange(mainViewProj, debugSpriteOffset, debugSpriteCount);
 			}
 			viewportTarget.EndRender(primaryCmd);
 		}
@@ -896,7 +916,7 @@ void Renderer::EndFrame()
 
 			if (debugSpriteCount > 0)
 			{
-				DrawOverlaySpriteRange(mainViewProj, spriteCount, debugSpriteCount);
+				DrawOverlaySpriteRange(mainViewProj, debugSpriteOffset, debugSpriteCount);
 			}
 		}
 
@@ -1005,21 +1025,74 @@ void Renderer::UpdateLightBuffer(U32 frameIndex)
 {
 	lightDataCache.Clear();
 
-	ComponentView<PointLight> view = Registry::View<PointLight>();
-	U32 lightCount = Math::Min(view.Size(), MaxPointLights);
-
-	for (U32 i = 0; i < lightCount; ++i)
+	// 1. Point lights (type = 0)
+	ComponentView<PointLight> pointView = Registry::View<PointLight>();
+	for (U32 i = 0; i < pointView.Size() && lightDataCache.Size() < MaxPointLights; ++i)
 	{
-		U32 id = view.GetEntity(i);
-		auto [light] = view.Get(id);
-
+		U32 id = pointView.GetEntity(i);
+		auto [light] = pointView.Get(id);
 		Transform2D transform = Registry::GetInterpolatedTransform(id);
 
 		PointLightGPU gpuLight{};
 		gpuLight.position = transform.position;
 		gpuLight.radius = light.radius;
 		gpuLight.intensity = light.intensity;
+		gpuLight.color = Vector4(light.color, 0.0f);
+		gpuLight.direction = { 1.0f, 0.0f };
+		gpuLight.cosInner = -1.0f;
+		gpuLight.cosOuter = -1.0f;
+
+		lightDataCache.Push(gpuLight);
+	}
+
+	// 2. Spot / Cone lights (type = 1)
+	ComponentView<SpotLight> spotView = Registry::View<SpotLight>();
+	for (U32 i = 0; i < spotView.Size() && lightDataCache.Size() < MaxPointLights; ++i)
+	{
+		U32 id = spotView.GetEntity(i);
+		auto [light] = spotView.Get(id);
+		if (!light.enabled || light.intensity <= 0.001f) { continue; }
+		Transform2D transform = Registry::GetInterpolatedTransform(id);
+
+		constexpr F32 DegToRad = 3.14159265f / 180.0f;
+		const F32 angleRad = transform.rotation + light.directionAngle * DegToRad;
+		const F32 innerDeg = Math::Clamp(light.innerAngle, 1.0f, 89.0f);
+		const F32 outerDeg = Math::Clamp(Math::Max(light.outerAngle, innerDeg + 1.0f), 2.0f, 90.0f);
+
+		PointLightGPU gpuLight{};
+		gpuLight.position = transform.position;
+		gpuLight.radius = light.radius;
+		gpuLight.intensity = light.intensity;
 		gpuLight.color = Vector4(light.color, 1.0f);
+		gpuLight.direction = { std::cos(angleRad), std::sin(angleRad) };
+		gpuLight.cosInner = std::cos(innerDeg * DegToRad);
+		gpuLight.cosOuter = std::cos(outerDeg * DegToRad);
+
+		lightDataCache.Push(gpuLight);
+	}
+
+	// 3. Directional lights (type = 2)
+	ComponentView<DirectionalLight> dirView = Registry::View<DirectionalLight>();
+	for (U32 i = 0; i < dirView.Size() && lightDataCache.Size() < MaxPointLights; ++i)
+	{
+		U32 id = dirView.GetEntity(i);
+		auto [light] = dirView.Get(id);
+		if (!light.enabled || light.intensity <= 0.001f) { continue; }
+
+		constexpr F32 DegToRad = 3.14159265f / 180.0f;
+		const F32 angleRad = light.directionAngle * DegToRad;
+		const F32 angRad = Math::Clamp(light.angularRadius, 0.5f, 45.0f) * DegToRad;
+		const F32 outerRad = Math::Min(angRad * 1.6f, 65.0f * DegToRad);
+		const F32 arcFraction = Math::Max(angRad / 3.14159265f, 0.03f);
+
+		PointLightGPU gpuLight{};
+		gpuLight.position = { 0.0f, 0.0f };
+		gpuLight.radius = 0.0f;
+		gpuLight.intensity = light.intensity * (0.28f / arcFraction);
+		gpuLight.color = Vector4(light.color, 2.0f);
+		gpuLight.direction = { std::cos(angleRad), std::sin(angleRad) };
+		gpuLight.cosInner = std::cos(angRad);
+		gpuLight.cosOuter = std::cos(outerRad);
 
 		lightDataCache.Push(gpuLight);
 	}
@@ -1075,6 +1148,7 @@ void Renderer::BindStaticGIDescriptors()
 			radianceCascadeShader.UpdateStorageImage(0, 4, frameIndex, giShTargets[0].imageView);
 			radianceCascadeShader.UpdateStorageImage(0, 5, frameIndex, giShTargets[1].imageView);
 			radianceCascadeShader.UpdateStorageImage(0, 6, frameIndex, giShTargets[2].imageView);
+			radianceCascadeShader.UpdateStorageBuffer(0, 7, frameIndex, lightStorageBuffers[frameIndex].vkBuffer, lightStorageBuffers[frameIndex].size);
 		}
 		if (hBlurShader.IsValid())
 		{
@@ -1213,8 +1287,18 @@ void Renderer::RunHRC(VkCommandBuffer_T* cmd)
 		for (I32 c = (I32)GIMaxCascades - 1; c >= 0; --c)
 		{
 			NH_PROFILE_GPU_SCOPE(cmd, kCascadeNames[c], kCascadeColors[c]);
-			struct { U32 cascade; U32 maxCascades; F32 baseLength; F32 unitsPerTexel; } rcPush = {
-				(U32)c, GIMaxCascades, 2.5f, GIWorldUnitsPerTexel
+			struct
+			{
+				U32 cascade;
+				U32 maxCascades;
+				F32 baseLength;
+				F32 unitsPerTexel;
+				U32 lightCount;
+				U32 pad0;
+				U32 pad1;
+				U32 pad2;
+			} rcPush = {
+				(U32)c, GIMaxCascades, 2.5f, GIWorldUnitsPerTexel, (U32)lightDataCache.Size(), 0u, 0u, 0u
 			};
 			vkCmdPushConstants(cmd, radianceCascadeShader.PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(rcPush), &rcPush);
 
@@ -2205,6 +2289,12 @@ void Renderer::DrawViewportGrid(VkCommandBuffer_T* cmd, Vector2 camPos, Vector2 
 void Renderer::SubmitSprite(const SpriteData& sprite)
 {
 	extractor.SubmitSprite(sprite);
+}
+
+void Renderer::SubmitShadowSprite(const SpriteData& sprite)
+{
+	std::lock_guard<std::mutex> lock(shadowSpritesMutex);
+	shadowSprites.Push(sprite);
 }
 
 void Renderer::SubmitDebugSprite(const SpriteData& sprite)

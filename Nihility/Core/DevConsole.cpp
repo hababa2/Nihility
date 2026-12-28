@@ -12,6 +12,7 @@
 #include "Platform/Multithreading.hpp"
 #include "Platform/WindowsInclude.hpp"
 #include "Rendering/UI.hpp"
+#include "Rendering/PauseMenu.hpp"
 #include "Rendering/DebugDraw.hpp"
 #include "Rendering/Shader.hpp"
 #include "Resources/Scene.hpp"
@@ -506,7 +507,12 @@ namespace
 		});
 
 		DevConsole::RegisterCommand("resume", "Resume simulation (when Paused)", "resume", [](const Vector<String>&) {
-			if (SceneManager::CurrentState() == EngineState::Paused)
+			if (PauseMenu::IsOpen())
+			{
+				PauseMenu::Close();
+				DevConsole::Print("Pause menu closed and simulation resumed.");
+			}
+			else if (SceneManager::CurrentState() == EngineState::Paused)
 			{
 				SceneManager::SetState(EngineState::Playing);
 				DevConsole::Print("Simulation resumed.");
@@ -516,6 +522,13 @@ namespace
 				DevConsole::Print("Not currently in Paused state.");
 			}
 		});
+
+		DevConsole::RegisterBoolCVar(
+			"pausemenu",
+			"Open or close the in-game pause menu",
+			[]() { return PauseMenu::IsOpen(); },
+			[](bool v) { if (v) { PauseMenu::Open(); } else { PauseMenu::Close(); } }
+		);
 
 		DevConsole::RegisterCommand("step", "Advance paused simulation by N frames", "step [count]", [](const Vector<String>& args) {
 			I32 count = 1;
@@ -708,6 +721,65 @@ namespace
 		DevConsole::RegisterCommand("reload.shaders", "Force shader hot-reload check", "reload.shaders", [](const Vector<String>&) {
 			Shader::PollHotReload(0.0);
 			DevConsole::Print("Triggered shader hot-reload check.");
+		});
+
+		DevConsole::RegisterCommand("ui.clear_scene", "Destroy all serialized (non-editor) UI entities in the active scene", "ui.clear_scene", [](const Vector<String>&) {
+			SparseSet<UIRect>& rectSet = Registry::GetSet<UIRect>();
+			Vector<U32> toDestroy;
+			for (U32 id : rectSet.GetDenseEntities())
+			{
+				if (!Registry::IsAlive(id)) { continue; }
+				if (UI::IsEditorEntity(id)) { continue; }
+				if (Registry::HasComponent<NoSerialization>(id)) { continue; }
+				toDestroy.Push(id);
+			}
+			for (U32 id : toDestroy)
+			{
+				if (Registry::IsAlive(id))
+				{
+					Entity e = Registry::GetEntity(id);
+					Registry::DestroyEntity(e);
+				}
+			}
+			C buf[96]{};
+			std::snprintf(buf, sizeof(buf), "Removed %zu serialized UI entity(s). Save the scene to persist.", toDestroy.Size());
+			DevConsole::Print(buf);
+		});
+
+		DevConsole::RegisterCommand("ui.dump", "Dump all non-editor UI entities (id, parent, z, absPos, size, scissor, text)", "ui.dump", [](const Vector<String>&) {
+			SparseSet<UIRect>& rectSet = Registry::GetSet<UIRect>();
+			SparseSet<UIHierarchy>& hierSet = Registry::GetSet<UIHierarchy>();
+			SparseSet<UIPanel>& panelSet = Registry::GetSet<UIPanel>();
+			SparseSet<UIText>& textSet = Registry::GetSet<UIText>();
+
+			U32 shown = 0;
+			for (U32 id : rectSet.GetDenseEntities())
+			{
+				if (!Registry::IsAlive(id) || UI::IsEditorEntity(id)) { continue; }
+				const UIRect& r = rectSet.Get(id);
+				const U32 parentId = hierSet.Has(id) ? hierSet.Get(id).parent.Id() : U32_MAX;
+				const bool hasP = panelSet.Has(id);
+				const bool hasT = textSet.Has(id);
+				const bool noSer = Registry::HasComponent<NoSerialization>(id);
+				const bool clip = Registry::HasComponent<UIClipMask>(id);
+				const C* txt = hasT ? textSet.Get(id).text.CStr() : "";
+				const F32 alpha = hasP ? panelSet.Get(id).color.a : -1.0f;
+
+				C buf[256]{};
+				std::snprintf(buf, sizeof(buf),
+					"#%u p=%d z=%u hid=%d ns=%d clp=%d abs=(%.0f,%.0f) sz=(%.0f,%.0f) sc=(%d,%d,%u,%u) a=%.2f '%s'",
+					id, parentId == U32_MAX ? -1 : static_cast<I32>(parentId), r.zIndex,
+					r.cascadedHidden ? 1 : 0, noSer ? 1 : 0, clip ? 1 : 0,
+					r.cachedAbsPos.x, r.cachedAbsPos.y, r.resolvedSize.x, r.resolvedSize.y,
+					r.cachedScissor.offset.x, r.cachedScissor.offset.y,
+					r.cachedScissor.extent.x, r.cachedScissor.extent.y,
+					alpha, txt);
+				DevConsole::Print(buf);
+				++shown;
+			}
+			C hdr[64]{};
+			std::snprintf(hdr, sizeof(hdr), "Total non-editor UI entities: %u", shown);
+			DevConsole::Print(hdr);
 		});
 
 		DevConsole::RegisterCommand("crash.dump", "Write a live minidump and stack trace report without crashing", "crash.dump [reason]", [](const Vector<String>& args) {

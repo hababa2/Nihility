@@ -274,6 +274,9 @@
     <ClInclude Include="Rendering\UI.hpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClInclude>
+    <ClInclude Include="Rendering\PauseMenu.hpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClInclude>
     <ClInclude Include="Rendering\UILanguage.hpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClInclude>
@@ -484,6 +487,9 @@
       <Filter>Source Files\Rendering</Filter>
     </ClCompile>
     <ClCompile Include="Rendering\UI.cpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\PauseMenu.cpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClCompile>
     <ClCompile Include="Rendering\UILanguage.cpp">
