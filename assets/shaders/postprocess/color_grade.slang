@@ -1,10 +1,11 @@
 #include "PostProcess.h"
 
-// params0.x = exposure (default 1.0)
-// params0.y = contrast (default 1.0)
-// params0.z = saturation (default 1.0)
-// params0.w = gamma (default 1.0)
-// params1.rgb = color tint (default 1, 1, 1)
+// @param intensity    "Blend"      float  1.00 0.0 1.0 0.05
+// @param params0.x    "Exposure"   float  1.00 0.1 3.0 0.05
+// @param params0.y    "Contrast"   float  1.00 0.2 2.5 0.05
+// @param params0.z    "Saturation" float  1.00 0.0 2.5 0.05
+// @param params0.w    "Gamma"      float  1.00 0.2 2.5 0.05
+// @param params1.xyz  "Color Tint" color3 1.0  1.0 1.0
 [shader("fragment")]
 float4 fsMain(PPVSOutput input) : SV_Target
 {

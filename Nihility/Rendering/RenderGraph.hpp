@@ -27,6 +27,35 @@ struct NH_API PostProcessPushConstants
 	Vector4 params1{ 0.0f, 0.0f, 0.0f, 0.0f };
 };
 
+enum class ShaderParamType : U8
+{
+	Float  = 0,
+	Vec2   = 1,
+	Color3 = 2,
+	Bool   = 3
+};
+
+enum class ShaderParamSlot : U8
+{
+	Intensity = 0,
+	Params0   = 1,
+	Params1   = 2
+};
+
+struct NH_API ShaderParamDesc
+{
+	String label;
+	ShaderParamSlot slot = ShaderParamSlot::Params0;
+	U8 componentStart = 0; // 0=x, 1=y, 2=z, 3=w
+	U8 componentCount = 1; // 1=float/bool, 2=vec2, 3=color3
+	ShaderParamType type = ShaderParamType::Float;
+	Vector4 defaultValue{ 0.0f, 0.0f, 0.0f, 0.0f };
+	F32 minValue = 0.0f;
+	F32 maxValue = 0.0f;
+	F32 step = 0.05f;
+	bool hasRange = false;
+};
+
 struct NH_API PostProcessPass
 {
 	U32 id = U32_MAX;
@@ -36,6 +65,7 @@ struct NH_API PostProcessPass
 	F32 intensity = 1.0f;
 	Vector4 params0{ 0.0f, 0.0f, 0.0f, 0.0f };
 	Vector4 params1{ 0.0f, 0.0f, 0.0f, 0.0f };
+	Vector<ShaderParamDesc> reflectedParams;
 	std::unique_ptr<Shader> shader;
 };
 
@@ -102,12 +132,29 @@ public:
 	static bool RemovePostProcess(U32 passId);
 	static bool MovePostProcess(U32 passId, I32 direction);
 	static PostProcessPass* GetPostProcess(U32 passId);
+	static PostProcessPass* FindPostProcessByName(StringView name);
 	static Vector<PostProcessPass>& PostProcessPasses();
 	static void ClearPostProcesses();
 
 	static void SetPostProcessEnabled(U32 passId, bool enabled);
 	static void SetPostProcessIntensity(U32 passId, F32 intensity);
 	static void SetPostProcessParams(U32 passId, const Vector4& params0, const Vector4& params1 = { 0.0f, 0.0f, 0.0f, 0.0f });
+
+	// Shader @param reflection
+	static Vector<ShaderParamDesc> ParseShaderParams(StringView shaderVirtualPath);
+	static void RefreshAllShaderReflection();
+	static void ResetPostProcessToDefaults(U32 passId);
+
+	// Convenience helper for power/ability shockwave ripples (drives an active Ripple pass or adds one)
+	static void TriggerRipple(
+		const Vector2& screenUV,
+		F32 duration = 0.55f,
+		F32 maxRadius = 0.85f,
+		F32 strength = 0.035f,
+		F32 ringWidth = 0.07f,
+		F32 chromaSplit = 0.35f,
+		F32 rimGlow = 0.45f
+	);
 
 	// Custom DAG Render Graph Passes
 	static U32 AddCustomPass(

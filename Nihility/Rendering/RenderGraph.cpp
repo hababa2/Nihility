@@ -25,6 +25,21 @@ bool RenderGraph::graphEnabled = true;
 
 namespace
 {
+	struct ActiveRippleState
+	{
+		bool active = false;
+		U32 passId = U32_MAX;
+		F32 elapsed = 0.0f;
+		F32 duration = 0.55f;
+		F32 maxRadius = 0.85f;
+		Vector2 centerUV{ 0.5f, 0.5f };
+		F32 strength = 0.035f;
+		F32 ringWidth = 0.07f;
+		F32 chromaSplit = 0.35f;
+		F32 rimGlow = 0.45f;
+	};
+	ActiveRippleState activeRipple{};
+
 	String TrimCopy(StringView sv)
 	{
 		U64 s = 0;
@@ -199,6 +214,7 @@ U32 RenderGraph::AddPostProcess(
 	pass.intensity = intensity;
 	pass.params0 = params0;
 	pass.params1 = params1;
+	pass.reflectedParams = ParseShaderParams(shaderVirtualPath);
 	pass.shader = Move(sh);
 
 	U32 id = pass.id;
@@ -246,6 +262,242 @@ PostProcessPass* RenderGraph::GetPostProcess(U32 passId)
 		if (pass.id == passId) { return &pass; }
 	}
 	return nullptr;
+}
+
+PostProcessPass* RenderGraph::FindPostProcessByName(StringView name)
+{
+	for (PostProcessPass& pass : postPasses)
+	{
+		if (pass.name.View() == name) { return &pass; }
+	}
+	return nullptr;
+}
+
+void RenderGraph::TriggerRipple(
+	const Vector2& screenUV,
+	F32 duration,
+	F32 maxRadius,
+	F32 strength,
+	F32 ringWidth,
+	F32 chromaSplit,
+	F32 rimGlow)
+{
+	U32 passId = U32_MAX;
+	for (PostProcessPass& pass : postPasses)
+	{
+		if (pass.shaderPath.View() == "engine://shaders/postprocess/ripple.slang" || pass.name.View() == "Ripple")
+		{
+			passId = pass.id;
+			pass.enabled = true;
+			break;
+		}
+	}
+
+	if (passId == U32_MAX)
+	{
+		passId = AddPostProcess(
+			"Ripple",
+			"engine://shaders/postprocess/ripple.slang",
+			1.0f,
+			{ screenUV.x, screenUV.y, 0.001f, ringWidth },
+			{ strength, chromaSplit, rimGlow, 0.0f },
+			true
+		);
+		if (passId == U32_MAX) { return; }
+	}
+
+	activeRipple.active = true;
+	activeRipple.passId = passId;
+	activeRipple.elapsed = 0.0f;
+	activeRipple.duration = Math::Max(0.05f, duration);
+	activeRipple.maxRadius = Math::Max(0.05f, maxRadius);
+	activeRipple.centerUV = { Math::Clamp(screenUV.x, 0.0f, 1.0f), Math::Clamp(screenUV.y, 0.0f, 1.0f) };
+	activeRipple.strength = strength;
+	activeRipple.ringWidth = Math::Max(0.005f, ringWidth);
+	activeRipple.chromaSplit = Math::Max(0.0f, chromaSplit);
+	activeRipple.rimGlow = Math::Max(0.0f, rimGlow);
+
+	if (PostProcessPass* p = GetPostProcess(passId))
+	{
+		p->enabled = true;
+		p->intensity = 1.0f;
+		p->params0 = { activeRipple.centerUV.x, activeRipple.centerUV.y, 0.001f, activeRipple.ringWidth };
+		p->params1 = { activeRipple.strength, activeRipple.chromaSplit, activeRipple.rimGlow, 0.0f };
+	}
+}
+
+Vector<ShaderParamDesc> RenderGraph::ParseShaderParams(StringView shaderVirtualPath)
+{
+	Vector<ShaderParamDesc> out;
+	if (shaderVirtualPath.Empty()) { return out; }
+
+	FileData data = FileIO::ReadFileSync(shaderVirtualPath);
+	if (!data.buffer || data.dataSize == 0)
+	{
+		FileIO::FreeData(data);
+		return out;
+	}
+
+	String text(data.buffer, data.dataSize);
+	FileIO::FreeData(data);
+	U64 pos = 0;
+	while (pos < text.Size())
+	{
+		U64 nl = text.Find('\n', pos);
+		if (nl == U64_MAX) { nl = text.Size(); }
+		String line = TrimCopy(text.View().SubString(pos, nl - pos));
+		pos = nl + 1;
+
+		if (!line.StartsWith("//")) { continue; }
+		String body = TrimCopy(line.View().SubString(2));
+		if (!body.StartsWith("@param")) { continue; }
+		body = TrimCopy(body.View().SubString(6));
+		if (body.Empty()) { continue; }
+
+		// Parse binding token (e.g. intensity, params0.x, params0.xy, params1.xyz)
+		U64 sp = 0;
+		while (sp < body.Size() && body[sp] != ' ' && body[sp] != '\t') { ++sp; }
+		String binding(body.View().SubString(0, sp));
+		String rest = TrimCopy(body.View().SubString(sp));
+
+		ShaderParamDesc desc{};
+		if (binding == "intensity")
+		{
+			desc.slot = ShaderParamSlot::Intensity;
+			desc.componentStart = 0;
+			desc.componentCount = 1;
+		}
+		else if (binding.StartsWith("params0.") || binding.StartsWith("params1."))
+		{
+			desc.slot = binding.StartsWith("params0.") ? ShaderParamSlot::Params0 : ShaderParamSlot::Params1;
+			StringView swizzle = binding.View().SubString(8);
+			if (swizzle.Empty()) { continue; }
+			auto CharToComp = [](char ch) -> I32 {
+				switch (ch)
+				{
+				case 'x': case 'r': return 0;
+				case 'y': case 'g': return 1;
+				case 'z': case 'b': return 2;
+				case 'w': case 'a': return 3;
+				default: return -1;
+				}
+			};
+			const I32 firstComp = CharToComp(swizzle[0]);
+			if (firstComp < 0) { continue; }
+			desc.componentStart = static_cast<U8>(firstComp);
+			desc.componentCount = static_cast<U8>(Math::Clamp<U64>(swizzle.Size(), 1, 4 - static_cast<U64>(firstComp)));
+		}
+		else
+		{
+			continue;
+		}
+
+		// Parse quoted label "..."
+		if (rest.Empty() || rest[0] != '"') { continue; }
+		U64 endQuote = rest.Find('"', 1);
+		if (endQuote == U64_MAX) { continue; }
+		desc.label = String(rest.View().SubString(1, endQuote - 1));
+		rest = TrimCopy(rest.View().SubString(endQuote + 1));
+
+		// Parse type token: float, vec2, color3, bool
+		U64 tsp = 0;
+		while (tsp < rest.Size() && rest[tsp] != ' ' && rest[tsp] != '\t') { ++tsp; }
+		String typeTok(rest.View().SubString(0, tsp));
+		String numStr = TrimCopy(rest.View().SubString(tsp));
+
+		if (typeTok == "float")       { desc.type = ShaderParamType::Float;  desc.componentCount = 1; }
+		else if (typeTok == "vec2")   { desc.type = ShaderParamType::Vec2;   desc.componentCount = 2; }
+		else if (typeTok == "color3") { desc.type = ShaderParamType::Color3; desc.componentCount = 3; }
+		else if (typeTok == "bool")   { desc.type = ShaderParamType::Bool;   desc.componentCount = 1; }
+		else { continue; }
+
+		if (desc.slot != ShaderParamSlot::Intensity && (desc.componentStart + desc.componentCount) > 4)
+		{
+			continue;
+		}
+
+		// Parse remaining whitespace-separated floats
+		Vector<F32> nums;
+		const char* ptr = numStr.CStr();
+		while (ptr && *ptr)
+		{
+			while (*ptr == ' ' || *ptr == '\t' || *ptr == ',') { ++ptr; }
+			if (!*ptr) { break; }
+			char* endPtr = nullptr;
+			const F32 v = std::strtof(ptr, &endPtr);
+			if (endPtr == ptr) { break; }
+			nums.Push(v);
+			ptr = endPtr;
+		}
+
+		U64 cursor = 0;
+		for (U8 c = 0; c < desc.componentCount && cursor < nums.Size(); ++c, ++cursor)
+		{
+			desc.defaultValue[c] = nums[cursor];
+		}
+
+		if (desc.type == ShaderParamType::Color3)
+		{
+			desc.minValue = 0.0f;
+			desc.maxValue = 1.0f;
+			desc.step = 0.02f;
+			desc.hasRange = true;
+		}
+		else if (desc.type == ShaderParamType::Bool)
+		{
+			desc.minValue = 0.0f;
+			desc.maxValue = 1.0f;
+			desc.step = 1.0f;
+			desc.hasRange = true;
+		}
+		else
+		{
+			if (cursor + 1 < nums.Size())
+			{
+				desc.minValue = nums[cursor];
+				desc.maxValue = nums[cursor + 1];
+				desc.hasRange = (desc.maxValue > desc.minValue);
+				cursor += 2;
+			}
+			if (cursor < nums.Size() && nums[cursor] > 0.0f)
+			{
+				desc.step = nums[cursor];
+			}
+		}
+
+		out.Push(Move(desc));
+	}
+
+	return out;
+}
+
+void RenderGraph::RefreshAllShaderReflection()
+{
+	for (PostProcessPass& pass : postPasses)
+	{
+		pass.reflectedParams = ParseShaderParams(pass.shaderPath.View());
+	}
+}
+
+void RenderGraph::ResetPostProcessToDefaults(U32 passId)
+{
+	PostProcessPass* pass = GetPostProcess(passId);
+	if (!pass) { return; }
+	for (const ShaderParamDesc& p : pass->reflectedParams)
+	{
+		if (p.slot == ShaderParamSlot::Intensity)
+		{
+			pass->intensity = p.defaultValue.x;
+		}
+		else
+		{
+			Vector4& dst = (p.slot == ShaderParamSlot::Params0) ? pass->params0 : pass->params1;
+			for (U8 c = 0; c < p.componentCount; ++c)
+			{
+				dst[p.componentStart + c] = p.defaultValue[c];
+			}
+		}
+	}
 }
 
 Vector<PostProcessPass>& RenderGraph::PostProcessPasses()
@@ -521,16 +773,17 @@ bool RenderGraph::CreateCustomShaderTemplate(StringView shaderFileName, String& 
 		const char* tmpl =
 			"#include \"PostProcess.h\"\n\n"
 			"// Custom Post-Process Shader (auto hot-reloads on save!)\n"
-			"// pc.intensity : effect strength (0..1)\n"
-			"// pc.time      : elapsed seconds\n"
-			"// pc.params0   : custom float4 parameters\n"
-			"// pc.params1   : custom float4 parameters\n"
+			"// Declare @param annotations to generate named controls in the Editor:\n"
+			"// @param intensity   \"Strength\"  float  1.0  0.0  1.0  0.05\n"
+			"// @param params0.xyz \"Tint\"      color3 1.0  1.0  1.0\n"
+			"// @param params0.w   \"Contrast\"  float  1.0  0.2  2.5  0.05\n"
 			"[shader(\"fragment\")]\n"
 			"float4 fsMain(PPVSOutput input) : SV_Target\n"
 			"{\n"
 			"\tfloat4 col = SampleScene(input.uv);\n"
-			"\tfloat luma = dot(col.rgb, float3(0.2126f, 0.7152f, 0.0722f));\n"
-			"\tfloat3 effect = float3(luma, luma, luma);\n"
+			"\tfloat3 tint = (dot(pc.params0.xyz, pc.params0.xyz) > 0.001f) ? pc.params0.xyz : float3(1.0f, 1.0f, 1.0f);\n"
+			"\tfloat contrast = (pc.params0.w > 0.001f) ? pc.params0.w : 1.0f;\n"
+			"\tfloat3 effect = saturate((col.rgb * tint - 0.5f) * contrast + 0.5f);\n"
 			"\treturn float4(lerp(col.rgb, effect, saturate(pc.intensity)), col.a);\n"
 			"}\n";
 
@@ -598,6 +851,34 @@ const RenderTarget* RenderGraph::Execute(
 				src = dst;
 				dst = tmp;
 			}
+		}
+	}
+
+	// Advance any active scripted shockwave ripple
+	if (activeRipple.active)
+	{
+		if (PostProcessPass* rp = GetPostProcess(activeRipple.passId))
+		{
+			activeRipple.elapsed += dt;
+			const F32 t = Math::Clamp(activeRipple.elapsed / activeRipple.duration, 0.0f, 1.0f);
+			if (t >= 1.0f)
+			{
+				rp->params0.z = 0.0f;
+				rp->intensity = 0.0f;
+				activeRipple.active = false;
+			}
+			else
+			{
+				const F32 fadeT = Math::Clamp((t - 0.65f) / 0.35f, 0.0f, 1.0f);
+				const F32 fade = 1.0f - (fadeT * fadeT * (3.0f - 2.0f * fadeT));
+				rp->intensity = fade;
+				rp->params0 = { activeRipple.centerUV.x, activeRipple.centerUV.y, Math::Max(0.001f, t * activeRipple.maxRadius), activeRipple.ringWidth };
+				rp->params1 = { activeRipple.strength, activeRipple.chromaSplit, activeRipple.rimGlow, 0.0f };
+			}
+		}
+		else
+		{
+			activeRipple.active = false;
 		}
 	}
 

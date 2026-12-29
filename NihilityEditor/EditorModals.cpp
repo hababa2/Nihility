@@ -968,6 +968,8 @@ void Editor::BuildPostProcessModal()
 	postProcessScrollViewport = {};
 	if (!ProjectManager::HasActiveProject()) { return; }
 
+	RenderGraph::RefreshAllShaderReflection();
+
 	Vector2 vp = UI::WindowSize();
 	const F32 cardW = Math::Clamp(vp.x - 48.0f, 440.0f, 640.0f);
 	const F32 cardH = Math::Clamp(vp.y - 48.0f, 380.0f, 640.0f);
@@ -999,17 +1001,30 @@ void Editor::BuildPostProcessModal()
 
 	struct PresetDef { const char* label; const char* shader; F32 intensity; Vector4 p0; Vector4 p1; };
 	constexpr PresetDef kPresets[] = {
-		{ "+ Vignette",    "engine://shaders/postprocess/vignette.slang",             0.65f, { 0.78f, 0.45f, 0.0f, 0.0f },  { 0.0f, 0.0f, 0.0f, 0.0f } },
-		{ "+ Color Grade", "engine://shaders/postprocess/color_grade.slang",          1.00f, { 1.05f, 1.08f, 1.10f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
-		{ "+ Chromatic",   "engine://shaders/postprocess/chromatic_aberration.slang", 0.80f, { 3.0f, 0.0f, 0.0f, 0.0f },    { 0.0f, 0.0f, 0.0f, 0.0f } },
+		{ "+ Bloom",       "engine://shaders/postprocess/bloom.slang",                0.75f, { 0.62f, 0.30f, 14.0f, 1.20f }, { 1.0f, 1.0f, 1.0f, 0.0f } },
+		{ "+ Water",       "engine://shaders/postprocess/water.slang",                1.00f, { 0.72f, 0.007f, 24.0f, 2.2f }, { 0.07f, 0.26f, 0.34f, 0.48f } },
+		{ "+ Ripple",      "engine://shaders/postprocess/ripple.slang",               1.00f, { 0.50f, 0.50f, 0.0f, 0.07f },  { 0.035f, 0.35f, 0.40f, 1.0f } },
+		{ "+ Cave Fog",    "engine://shaders/postprocess/cave_fog.slang",             0.75f, { 0.32f, 0.55f, 0.35f, 0.40f }, { 0.09f, 0.15f, 0.22f, 0.65f } },
+		{ "+ God Rays",    "engine://shaders/postprocess/god_rays.slang",             0.60f, { 0.50f, 0.08f, 0.85f, 0.94f }, { 1.0f, 0.92f, 0.76f, 0.42f } },
+		{ "+ Vignette",    "engine://shaders/postprocess/vignette.slang",             0.65f, { 0.78f, 0.45f, 0.0f, 0.0f },   { 0.0f, 0.0f, 0.0f, 0.0f } },
+		{ "+ Color Grade", "engine://shaders/postprocess/color_grade.slang",          1.00f, { 1.00f, 1.00f, 1.00f, 1.0f },  { 1.0f, 1.0f, 1.0f, 0.0f } },
+		{ "+ Chromatic",   "engine://shaders/postprocess/chromatic_aberration.slang", 0.80f, { 3.0f, 0.0f, 0.0f, 0.0f },     { 0.0f, 0.0f, 0.0f, 0.0f } },
 		{ "+ CRT",         "engine://shaders/postprocess/crt.slang",                  0.75f, { 240.0f, 0.06f, 0.25f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f } },
 	};
+	constexpr U32 kCols = 3;
 	const F32 pGap = 6.0f;
-	const F32 pW = (innerW - pGap * 3.0f) * 0.25f;
-	for (U32 pi = 0; pi < CountOf32(kPresets); ++pi)
+	const F32 pW = (innerW - pGap * static_cast<F32>(kCols - 1)) / static_cast<F32>(kCols);
+	const U32 presetCount = CountOf32(kPresets);
+	const U32 rowCount = (presetCount + kCols - 1) / kCols;
+	for (U32 pi = 0; pi < presetCount; ++pi)
 	{
 		const PresetDef p = kPresets[pi];
-		Button pb = UI::CreateButton({ { pad + (pW + pGap) * (F32)pi, topY }, { pW, 26_px } }, p.label, ColButtonIdle, postProcessCard, true, true);
+		const U32 col = pi % kCols;
+		const U32 row = pi / kCols;
+		Button pb = UI::CreateButton(
+			{ { pad + (pW + pGap) * (F32)col, topY + (F32)row * 30.0f }, { pW, 25_px } },
+			p.label, ColButtonIdle, postProcessCard, true, true
+		);
 		pb.interactable.onClickName = String(FORMAT, "PP_AddPreset_", pi);
 		UI::RegisterAction(pb.interactable.onClickName, [p]() {
 			const char* cleanName = p.label + 2;
@@ -1024,7 +1039,7 @@ void Editor::BuildPostProcessModal()
 			}
 		});
 	}
-	topY += 34.0f;
+	topY += (F32)rowCount * 30.0f + 4.0f;
 
 	Entity customLbl = UI::CreateText({ { pad, topY }, { innerW, 16_px } }, "CUSTOM SHADER (assets://shaders/*.slang — auto hot-reloads on save)", 11_px, false, false, ColTextMuted, postProcessCard);
 	customLbl.AddComponent<UIIgnoreHitTest>();
@@ -1136,8 +1151,20 @@ void Editor::BuildPostProcessModal()
 			const F32 bW = sW - bPad * 2.0f;
 			F32 by = 6.0f;
 
-			Entity pathTxt = UI::CreateText({ { bPad, by }, { bW - 54.0f, 18_px } }, pass.shaderPath, 11_px, false, true, ColTextMuted, sec.body);
+			const bool hasReflected = !pass.reflectedParams.Empty();
+			const F32 headerBtnRight = hasReflected ? 106.0f : 54.0f;
+			Entity pathTxt = UI::CreateText({ { bPad, by }, { bW - headerBtnRight, 18_px } }, pass.shaderPath, 11_px, false, true, ColTextMuted, sec.body);
 			pathTxt.AddComponent<UIIgnoreHitTest>();
+
+			if (hasReflected)
+			{
+				Button resetBtn = UI::CreateButton({ { bPad + bW - 102.0f, by - 2.0f }, { 48_px, 20_px } }, "Reset", ColButtonIdle, sec.body, true, true);
+				resetBtn.interactable.onClickName = String(FORMAT, "PP_Reset_", i);
+				UI::RegisterAction(resetBtn.interactable.onClickName, [passId]() {
+					RenderGraph::ResetPostProcessToDefaults(passId);
+					postProcessModalDirty = true;
+				});
+			}
 
 			Button openBtn = UI::CreateButton({ { bPad + bW - 50.0f, by - 2.0f }, { 50_px, 20_px } }, "Edit", ColButtonIdle, sec.body, true, true);
 			openBtn.interactable.onClickName = String(FORMAT, "PP_Open_", i);
@@ -1146,33 +1173,169 @@ void Editor::BuildPostProcessModal()
 				Path p = FileIO::ResolvePath(shPathCopy);
 				if (!p.Empty()) { Platform::OpenPathInExplorer(p); }
 			});
-			by += 22.0f;
+			by += 24.0f;
 
-			EditorUI::CreateLabel(sec.body, bPad, by, 72.0f, 24.0f, "Intensity", 11.0f, ColTextMuted, false, true);
-			EditorUI::CreateFloatInput(sec.body, bPad + 76.0f, by, 76.0f, 24.0f, pass.intensity, 2, String(FORMAT, "PP_Int_", i), [passId](F32 v) {
-				RenderGraph::SetPostProcessIntensity(passId, v);
-			});
-			by += 28.0f;
-
-			const F32 colGap = 6.0f;
-			const F32 fieldW = (bW - 60.0f - colGap * 3.0f) * 0.25f;
-			EditorUI::CreateLabel(sec.body, bPad, by, 56.0f, 24.0f, "Params 0", 11.0f, ColTextMuted, false, true);
-			for (U32 c = 0; c < 4; ++c)
+			if (hasReflected)
 			{
-				EditorUI::CreateFloatInput(sec.body, bPad + 60.0f + (fieldW + colGap) * (F32)c, by, fieldW, 24.0f, pass.params0[c], 2, String(FORMAT, "PP_P0_", i, "_", c), [passId, c](F32 v) {
-					if (PostProcessPass* p = RenderGraph::GetPostProcess(passId)) { p->params0[c] = v; }
-				});
-			}
-			by += 28.0f;
+				bool hasIntensityParam = false;
+				for (const ShaderParamDesc& rp : pass.reflectedParams)
+				{
+					if (rp.slot == ShaderParamSlot::Intensity) { hasIntensityParam = true; break; }
+				}
 
-			EditorUI::CreateLabel(sec.body, bPad, by, 56.0f, 24.0f, "Params 1", 11.0f, ColTextMuted, false, true);
-			for (U32 c = 0; c < 4; ++c)
-			{
-				EditorUI::CreateFloatInput(sec.body, bPad + 60.0f + (fieldW + colGap) * (F32)c, by, fieldW, 24.0f, pass.params1[c], 2, String(FORMAT, "PP_P1_", i, "_", c), [passId, c](F32 v) {
-					if (PostProcessPass* p = RenderGraph::GetPostProcess(passId)) { p->params1[c] = v; }
-				});
+				const F32 lblW = 122.0f;
+				const F32 ctrlX = bPad + lblW + 6.0f;
+				const F32 ctrlW = Math::Max(120.0f, bW - lblW - 6.0f);
+
+				if (!hasIntensityParam)
+				{
+					EditorUI::CreateLabel(sec.body, bPad, by, lblW, 24.0f, "Intensity", 11.0f, ColTextMuted, false, true);
+					Entity inp = EditorUI::CreateFloatInput(sec.body, ctrlX, by, 86.0f, 24.0f, pass.intensity, 2, String(FORMAT, "PP_Int_", i), [passId](F32 v) {
+						RenderGraph::SetPostProcessIntensity(passId, v);
+					});
+					Registry::GetComponent<UITextInput>(inp.Id()).dragSpeed = 0.02f;
+					by += 28.0f;
+				}
+
+				for (U32 pi = 0; pi < static_cast<U32>(pass.reflectedParams.Size()); ++pi)
+				{
+					const ShaderParamDesc& rp = pass.reflectedParams[pi];
+					const ShaderParamSlot slot = rp.slot;
+					const U8 compStart = rp.componentStart;
+					const bool hasRange = rp.hasRange;
+					const F32 minVal = rp.minValue;
+					const F32 maxVal = rp.maxValue;
+					const I32 decimals = (rp.step < 0.01f) ? 3 : 2;
+
+					auto ReadComp = [&](U8 offset) -> F32 {
+						if (slot == ShaderParamSlot::Intensity) { return pass.intensity; }
+						const Vector4& src = (slot == ShaderParamSlot::Params0) ? pass.params0 : pass.params1;
+						return src[compStart + offset];
+					};
+
+					EditorUI::CreateLabel(sec.body, bPad, by, lblW, 24.0f, rp.label, 11.0f, ColTextPrimary, false, true);
+
+					if (rp.type == ShaderParamType::Float)
+					{
+						Entity inp = EditorUI::CreateFloatInput(
+							sec.body, ctrlX, by, 92.0f, 24.0f, ReadComp(0), decimals,
+							String(FORMAT, "PP_RF_", i, "_", pi),
+							[passId, slot, compStart, hasRange, minVal, maxVal](F32 v) {
+								if (hasRange) { v = Math::Clamp(v, minVal, maxVal); }
+								if (PostProcessPass* p = RenderGraph::GetPostProcess(passId))
+								{
+									if (slot == ShaderParamSlot::Intensity) { p->intensity = v; }
+									else if (slot == ShaderParamSlot::Params0) { p->params0[compStart] = v; }
+									else { p->params1[compStart] = v; }
+								}
+							}
+						);
+						Registry::GetComponent<UITextInput>(inp.Id()).dragSpeed = Math::Max(0.001f, rp.step * 0.25f);
+					}
+					else if (rp.type == ShaderParamType::Vec2)
+					{
+						const F32 subW = (ctrlW - 6.0f) * 0.5f;
+						for (U8 c = 0; c < 2; ++c)
+						{
+							Entity inp = EditorUI::CreateFloatInput(
+								sec.body, ctrlX + (subW + 6.0f) * (F32)c, by, subW, 24.0f, ReadComp(c), decimals,
+								String(FORMAT, "PP_RV2_", i, "_", pi, "_", c),
+								[passId, slot, compStart, c, hasRange, minVal, maxVal](F32 v) {
+									if (hasRange) { v = Math::Clamp(v, minVal, maxVal); }
+									if (PostProcessPass* p = RenderGraph::GetPostProcess(passId))
+									{
+										if (slot == ShaderParamSlot::Params0) { p->params0[compStart + c] = v; }
+										else if (slot == ShaderParamSlot::Params1) { p->params1[compStart + c] = v; }
+									}
+								}
+							);
+							Registry::GetComponent<UITextInput>(inp.Id()).dragSpeed = Math::Max(0.001f, rp.step * 0.25f);
+						}
+					}
+					else if (rp.type == ShaderParamType::Color3)
+					{
+						const Color initCol{ Math::Clamp(ReadComp(0), 0.0f, 1.0f), Math::Clamp(ReadComp(1), 0.0f, 1.0f), Math::Clamp(ReadComp(2), 0.0f, 1.0f), 1.0f };
+						Entity swatch = UI::CreatePanel({ { ctrlX, by + 2.0f }, { 22_px, 20_px } }, initCol, sec.body);
+						SetPanelBorder(swatch, 1.0f, ColBorderSubtle, 3.0f);
+						swatch.AddComponent<UIIgnoreHitTest>();
+
+						const F32 cGap = 5.0f;
+						const F32 rgbW = (ctrlW - 28.0f - cGap * 2.0f) / 3.0f;
+						for (U8 c = 0; c < 3; ++c)
+						{
+							Entity inp = EditorUI::CreateFloatInput(
+								sec.body, ctrlX + 28.0f + (rgbW + cGap) * (F32)c, by, rgbW, 24.0f, ReadComp(c), 2,
+								String(FORMAT, "PP_RC3_", i, "_", pi, "_", c),
+								[passId, slot, compStart, c, swatch](F32 v) {
+									v = Math::Clamp(v, 0.0f, 1.0f);
+									if (PostProcessPass* p = RenderGraph::GetPostProcess(passId))
+									{
+										Vector4& dst = (slot == ShaderParamSlot::Params0) ? p->params0 : p->params1;
+										dst[compStart + c] = v;
+										if (Registry::IsAlive(swatch.Id()) && Registry::HasComponent<UIPanel>(swatch.Id()))
+										{
+											Registry::GetComponent<UIPanel>(swatch.Id()).color = {
+												Math::Clamp(dst[compStart + 0], 0.0f, 1.0f),
+												Math::Clamp(dst[compStart + 1], 0.0f, 1.0f),
+												Math::Clamp(dst[compStart + 2], 0.0f, 1.0f),
+												1.0f
+											};
+										}
+									}
+								}
+							);
+							Registry::GetComponent<UITextInput>(inp.Id()).dragSpeed = 0.008f;
+						}
+					}
+					else if (rp.type == ShaderParamType::Bool)
+					{
+						const bool isChecked = (ReadComp(0) > 0.5f);
+						Entity cb = UI::CreateCheckbox({ { ctrlX, by + 3.0f }, { 18_px, 18_px } }, "", isChecked, sec.body, true);
+						Registry::GetComponent<UICheckbox>(cb.Id()).onToggleName = String(FORMAT, "PP_RB_", i, "_", pi);
+						UI::RegisterAction(Registry::GetComponent<UICheckbox>(cb.Id()).onToggleName, [passId, slot, compStart, cb]() {
+							if (!Registry::IsAlive(cb.Id())) { return; }
+							const F32 val = Registry::GetComponent<UICheckbox>(cb.Id()).checked ? 1.0f : 0.0f;
+							if (PostProcessPass* p = RenderGraph::GetPostProcess(passId))
+							{
+								if (slot == ShaderParamSlot::Intensity) { p->intensity = val; }
+								else if (slot == ShaderParamSlot::Params0) { p->params0[compStart] = val; }
+								else { p->params1[compStart] = val; }
+							}
+						});
+					}
+
+					by += 28.0f;
+				}
+				by += 4.0f;
 			}
-			by += 30.0f;
+			else
+			{
+				EditorUI::CreateLabel(sec.body, bPad, by, 72.0f, 24.0f, "Intensity", 11.0f, ColTextMuted, false, true);
+				EditorUI::CreateFloatInput(sec.body, bPad + 76.0f, by, 76.0f, 24.0f, pass.intensity, 2, String(FORMAT, "PP_Int_", i), [passId](F32 v) {
+					RenderGraph::SetPostProcessIntensity(passId, v);
+				});
+				by += 28.0f;
+
+				const F32 colGap = 6.0f;
+				const F32 fieldW = (bW - 60.0f - colGap * 3.0f) * 0.25f;
+				EditorUI::CreateLabel(sec.body, bPad, by, 56.0f, 24.0f, "Params 0", 11.0f, ColTextMuted, false, true);
+				for (U32 c = 0; c < 4; ++c)
+				{
+					EditorUI::CreateFloatInput(sec.body, bPad + 60.0f + (fieldW + colGap) * (F32)c, by, fieldW, 24.0f, pass.params0[c], 2, String(FORMAT, "PP_P0_", i, "_", c), [passId, c](F32 v) {
+						if (PostProcessPass* p = RenderGraph::GetPostProcess(passId)) { p->params0[c] = v; }
+					});
+				}
+				by += 28.0f;
+
+				EditorUI::CreateLabel(sec.body, bPad, by, 56.0f, 24.0f, "Params 1", 11.0f, ColTextMuted, false, true);
+				for (U32 c = 0; c < 4; ++c)
+				{
+					EditorUI::CreateFloatInput(sec.body, bPad + 60.0f + (fieldW + colGap) * (F32)c, by, fieldW, 24.0f, pass.params1[c], 2, String(FORMAT, "PP_P1_", i, "_", c), [passId, c](F32 v) {
+						if (PostProcessPass* p = RenderGraph::GetPostProcess(passId)) { p->params1[c] = v; }
+					});
+				}
+				by += 30.0f;
+			}
 
 			Registry::GetComponent<UIRect>(sec.body.Id()).size.y = UIValue(by);
 			sy += 26.0f + by + 8.0f;

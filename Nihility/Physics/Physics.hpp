@@ -56,6 +56,9 @@ struct NH_API Rigidbody2D
 	bool isClimbing = false;
 	F32 wallNormalX = 0.0f;
 	F32 dropThroughTimer = 0.0f;
+	U32 standingPlatformId = U32_MAX;
+	Vector2 platformVelocity{ 0.0f, 0.0f };
+	bool onOneWayPlatform = false;
 
 	void Serialize(DataWriter& writer) const
 	{
@@ -91,6 +94,9 @@ struct NH_API Rigidbody2D
 		isClimbing = false;
 		wallNormalX = 0.0f;
 		dropThroughTimer = 0.0f;
+		standingPlatformId = U32_MAX;
+		platformVelocity = { 0.0f, 0.0f };
+		onOneWayPlatform = false;
 	}
 };
 
@@ -216,6 +222,89 @@ struct NH_API ColliderCapsule
 		reader.Read(layer);
 		reader.Read(mask);
 		reader.Read(tag);
+	}
+};
+
+enum class PlatformMoveMode : U8
+{
+	PingPong  = 0,
+	Loop      = 1,
+	Once      = 2,
+	Triggered = 3
+};
+
+enum class PlatformEasing : U8
+{
+	Linear        = 0,
+	Smoothstep    = 1,
+	EaseInOutSine = 2
+};
+
+struct NH_API MovingPlatform
+{
+	Vector2 moveOffset{ 4.0f, 0.0f }; // Travel offset from start position in world units
+	F32 speed = 3.0f;                 // Travel speed in world units per second
+	F32 pauseAtEnds = 0.35f;          // Pause duration (seconds) at each endpoint
+	PlatformMoveMode moveMode = PlatformMoveMode::PingPong;
+	PlatformEasing easing = PlatformEasing::Smoothstep;
+	F32 startPhase = 0.0f;            // Normalized [0..1] starting position along path
+	bool active = true;               // Whether the platform currently advances
+	bool oneWay = false;              // Allow jumping up through from below & drop-through
+	bool carryRiders = true;          // Carry Rigidbody2D entities standing on top
+	bool inheritVelocityOnJump = true;// Impart platform velocity when jumping off
+	F32 jumpVelocityCarryFactor = 1.0f;
+
+	// Runtime state (not serialized)
+	bool initialized = false;
+	Vector2 originPosition{ 0.0f, 0.0f }; // Pixels
+	F32 progress = 0.0f;
+	F32 direction = 1.0f;
+	F32 pauseTimer = 0.0f;
+	bool triggered = false;
+	Vector2 lastDelta{ 0.0f, 0.0f };       // Pixels moved in the current fixed step
+	Vector2 currentVelocity{ 0.0f, 0.0f }; // Pixels/sec in the current fixed step
+
+	void ResetRuntime()
+	{
+		initialized = false;
+		originPosition = { 0.0f, 0.0f };
+		progress = 0.0f;
+		direction = 1.0f;
+		pauseTimer = 0.0f;
+		triggered = false;
+		lastDelta = { 0.0f, 0.0f };
+		currentVelocity = { 0.0f, 0.0f };
+	}
+
+	void Serialize(DataWriter& writer) const
+	{
+		writer.Write(moveOffset);
+		writer.Write(speed);
+		writer.Write(pauseAtEnds);
+		writer.Write(moveMode);
+		writer.Write(easing);
+		writer.Write(startPhase);
+		writer.Write(active);
+		writer.Write(oneWay);
+		writer.Write(carryRiders);
+		writer.Write(inheritVelocityOnJump);
+		writer.Write(jumpVelocityCarryFactor);
+	}
+
+	void Deserialize(DataReader& reader)
+	{
+		reader.Read(moveOffset);
+		reader.Read(speed);
+		reader.Read(pauseAtEnds);
+		reader.Read(moveMode);
+		reader.Read(easing);
+		reader.Read(startPhase);
+		reader.Read(active);
+		reader.Read(oneWay);
+		reader.Read(carryRiders);
+		reader.Read(inheritVelocityOnJump);
+		reader.Read(jumpVelocityCarryFactor);
+		ResetRuntime();
 	}
 };
 

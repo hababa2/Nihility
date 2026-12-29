@@ -1,8 +1,9 @@
 #include "PostProcess.h"
 
-// params0.x = scanline count (default 240.0)
-// params0.y = curvature (default 0.08)
-// params0.z = scanline darkness (default 0.25)
+// @param intensity  "Blend"             float 0.75  0.0  1.0   0.05
+// @param params0.x  "Scanline Count"    float 240.0 40.0 720.0 10.0
+// @param params0.y  "Barrel Curvature"  float 0.06  0.0  0.4   0.01
+// @param params0.z  "Scanline Darkness" float 0.25  0.0  1.0   0.02
 [shader("fragment")]
 float4 fsMain(PPVSOutput input) : SV_Target
 {

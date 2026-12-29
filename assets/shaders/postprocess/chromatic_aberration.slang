@@ -1,7 +1,7 @@
 #include "PostProcess.h"
 
-// params0.x = pixel offset strength (default 3.0)
-// intensity = blend amount (0..1)
+// @param intensity  "Strength"    float 0.80 0.0 2.0  0.05
+// @param params0.x  "Offset (px)" float 3.00 0.0 24.0 0.25
 [shader("fragment")]
 float4 fsMain(PPVSOutput input) : SV_Target
 {

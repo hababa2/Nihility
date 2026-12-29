@@ -10,8 +10,6 @@
 
 #include "../Assets/shaders/includes/ShaderTypes.h"
 
-#include <cmath>
-
 Vector<DebugDraw::DebugQuad> DebugDraw::quads{};
 std::mutex DebugDraw::quadsMutex{};
 bool DebugDraw::enabled = true;
@@ -168,7 +166,6 @@ void DebugDraw::Clear()
 
 void DebugDraw::BeginStepFrame()
 {
-	// Remove previous single-frame debug quads before running a stepped frame
 	std::lock_guard<std::mutex> lock(quadsMutex);
 	quads.RemoveAll([](const DebugQuad& q) { return q.oneFrame; });
 }
@@ -327,6 +324,23 @@ void DebugDraw::SubmitBuiltInOverlays()
 			const Transform2D t = Registry::GetInterpolatedTransform(id);
 			Rect(t.position + p.offset * t.scale * unitPx, p.halfExtents * Math::Abs(t.scale) * unitPx, { 0.88f, 0.36f, 0.98f, 0.92f }, 1.5f, 0.0f);
 		}
+
+		ComponentView<MovingPlatform> platforms = Registry::View<MovingPlatform>();
+		for (U32 i = 0; i < platforms.Size(); ++i)
+		{
+			const U32 id = platforms.GetEntity(i);
+			if (!Registry::IsAlive(id) || Registry::HasComponent<NoSerialization>(id)) { continue; }
+			const MovingPlatform& plat = Registry::GetComponent<MovingPlatform>(id);
+			const Transform2D t = Registry::GetInterpolatedTransform(id);
+			const Vector2 startPos = plat.initialized ? plat.originPosition : t.position;
+			const Vector2 endPos = startPos + plat.moveOffset * unitPx;
+			const Color pathCol = plat.oneWay
+				? Color{ 0.98f, 0.78f, 0.24f, 0.90f }
+				: Color{ 0.25f, 0.92f, 0.92f, 0.90f };
+			Arrow(startPos, endPos, pathCol, 1.5f, 6.0f, 0.0f);
+			Circle(startPos, 3.0f, pathCol, 12, 1.5f, 0.0f);
+			Circle(endPos, 3.0f, pathCol, 12, 1.5f, 0.0f);
+		}
 	}
 
 	if (showColliders)
@@ -388,7 +402,6 @@ void DebugDraw::SubmitBuiltInOverlays()
 			const Rigidbody2D& rb = Registry::GetComponent<Rigidbody2D>(id);
 			if (Math::Length(rb.velocity) < 1.0f) { continue; }
 			const Transform2D t = Registry::GetInterpolatedTransform(id);
-			// Scale velocity by 0.15s lookahead for clear visual length
 			Arrow(t.position, t.position + rb.velocity * 0.15f, { 1.0f, 0.88f, 0.18f, 0.95f }, 6.0f, 1.5f, 0.0f);
 		}
 	}
@@ -456,13 +469,11 @@ void DebugDraw::FlushAndSubmit(F32 dt, bool advanceTimers)
 		Renderer::SubmitDebugSprite(data);
 	}
 
-	// Always strip the ephemeral built-in overlay quads appended this frame
 	if (quads.Size() > overlayStartIndex)
 	{
 		quads.Resize(overlayStartIndex);
 	}
 
-	// Only expire user debug quads when simulation is advancing (keeps them frozen while Paused!)
 	if (advanceTimers)
 	{
 		Vector<DebugQuad> survivors;
@@ -479,4 +490,3 @@ void DebugDraw::FlushAndSubmit(F32 dt, bool advanceTimers)
 		quads = Move(survivors);
 	}
 }
-

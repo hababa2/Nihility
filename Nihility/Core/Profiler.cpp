@@ -932,7 +932,7 @@ void Profiler::RenderOverlay(const ProfilerOverlayDrawer& d)
 	if (!gState.visible)
 	{
 		const Vector2 pillSize{ 306.0f, 24.0f };
-		const Vector2 pillPos{ Math::Max(8.0f, d.windowSize.x / 2.0f - pillSize.x / 2.0f),  Math::Max(8.0f, d.windowSize.y - pillSize.y - 8.0f) };
+		const Vector2 pillPos{ Math::Max(8.0f, d.windowSize.x / 2.0f - pillSize.x / 2.0f),  Math::Max(2.0f, d.windowSize.y - pillSize.y - 2.0f) };
 		const bool hovered = PointInRect(mousePos, pillPos, pillSize);
 		gState.mouseOverProfiler = hovered;
 		gState.draggingWindow = false;

@@ -635,9 +635,9 @@ void UpdatePlayer()
 		// ---- One-Way Platform Drop-Through ----
 		if (controller.enableDropThrough && body.isGrounded && moveY > 0.5f && jumpPressed && inputUnlocked && !controller.isDashing)
 		{
-			// Only drop through if actually standing on a OneWay platform; otherwise allow normal crouched jump!
-			bool standingOnOneWay = false;
-			if (Registry::HasComponent<ColliderAABB>(id))
+			// Only drop through if actually standing on a OneWay tile or OneWay MovingPlatform; otherwise allow normal crouched jump!
+			bool standingOnOneWay = body.onOneWayPlatform;
+			if (!standingOnOneWay && Registry::HasComponent<ColliderAABB>(id))
 			{
 				const ColliderAABB& col = Registry::GetComponent<ColliderAABB>(id);
 				const Vector2 colOffPx = col.offset * transform.scale * unitPx;
@@ -662,6 +662,8 @@ void UpdatePlayer()
 			{
 				body.dropThroughTimer = 0.22f;
 				body.isGrounded = false;
+				body.standingPlatformId = U32_MAX;
+				body.onOneWayPlatform = false;
 				body.velocity.y = Math::Max(body.velocity.y, 4.0f * unitPx);
 				controller.jumpBufferTimer = 0.0f;
 				controller.coyoteTimer = 0.0f;
@@ -787,7 +789,21 @@ void UpdatePlayer()
 				{
 					controller.CancelDash();
 					body.velocity.y = -controller.ComputeJumpSpeedPx(unitPx, 1.0f);
+					if (body.standingPlatformId != U32_MAX && Registry::IsAlive(body.standingPlatformId) &&
+						Registry::HasComponent<MovingPlatform>(body.standingPlatformId))
+					{
+						const MovingPlatform& plat = Registry::GetComponent<MovingPlatform>(body.standingPlatformId);
+						if (plat.inheritVelocityOnJump && plat.jumpVelocityCarryFactor > 0.0f)
+						{
+							const F32 f = plat.jumpVelocityCarryFactor;
+							if (!mods.overrideHorizontalControl) { body.velocity.x += body.platformVelocity.x * f; }
+							if (body.platformVelocity.y < 0.0f)  { body.velocity.y += body.platformVelocity.y * f; }
+						}
+					}
 					body.isGrounded = false;
+					body.standingPlatformId = U32_MAX;
+					body.onOneWayPlatform = false;
+					body.platformVelocity = { 0.0f, 0.0f };
 					controller.coyoteTimer = 0.0f;
 					controller.jumpBufferTimer = 0.0f;
 					controller.jumpsRemaining = Math::Max(0, totalMaxJumps - 1);

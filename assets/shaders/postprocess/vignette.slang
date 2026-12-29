@@ -1,8 +1,8 @@
 #include "PostProcess.h"
 
-// params0.x = outer radius (default 0.78)
-// params0.y = softness (default 0.45)
-// intensity = darkness strength (0..1)
+// @param intensity  "Darkness"     float 0.65 0.0  1.0 0.05
+// @param params0.x  "Outer Radius" float 0.78 0.1  1.5 0.02
+// @param params0.y  "Softness"     float 0.45 0.01 1.0 0.02
 [shader("fragment")]
 float4 fsMain(PPVSOutput input) : SV_Target
 {

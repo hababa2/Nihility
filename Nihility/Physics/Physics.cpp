@@ -220,6 +220,21 @@ bool Physics::Initialize()
 		.Field("mask", "Collide Mask", &ColliderCapsule::mask)
 		.Field("tag", "Tag", &ColliderCapsule::tag);
 
+	Registry::ReflectComponent<MovingPlatform>("MovingPlatform", "Moving Platform", "Physics")
+		.Group("Path")
+		.Field("moveOffset", "Move Offset (u)", &MovingPlatform::moveOffset)
+		.Field("speed", "Speed (u/s)", &MovingPlatform::speed, 0.0f, 64.0f, 0.25f)
+		.Field("pauseAtEnds", "Pause Sec", &MovingPlatform::pauseAtEnds, 0.0f, 10.0f, 0.05f)
+		.EnumField("moveMode", "Move Mode", &MovingPlatform::moveMode, { "Ping-Pong", "Loop", "Once", "Triggered" })
+		.EnumField("easing", "Easing", &MovingPlatform::easing, { "Linear", "Smoothstep", "Ease In-Out Sine" })
+		.Field("startPhase", "Start Phase", &MovingPlatform::startPhase, 0.0f, 1.0f, 0.05f)
+		.Group("Behavior")
+		.Field("active", "Active", &MovingPlatform::active)
+		.Field("oneWay", "One-Way", &MovingPlatform::oneWay)
+		.Field("carryRiders", "Carry Riders", &MovingPlatform::carryRiders)
+		.Field("inheritVelocityOnJump", "Inherit Jump Vel", &MovingPlatform::inheritVelocityOnJump)
+		.Field("jumpVelocityCarryFactor", "Jump Vel Factor", &MovingPlatform::jumpVelocityCarryFactor, 0.0f, 2.0f, 0.1f);
+
 	Registry::ReflectComponent<Hurtbox>("Hurtbox", "Hurtbox", "Combat")
 		.Field("halfExtents", "Half Extents", &Hurtbox::halfExtents)
 		.Field("offset", "Offset", &Hurtbox::offset)
@@ -297,6 +312,9 @@ void Physics::RespawnEntity(U32 entityId)
 		body.isClimbing = false;
 		body.wallNormalX = 0.0f;
 		body.dropThroughTimer = 0.0f;
+		body.standingPlatformId = U32_MAX;
+		body.platformVelocity = { 0.0f, 0.0f };
+		body.onOneWayPlatform = false;
 	}
 
 	if (Registry::HasComponent<Hurtbox>(entityId))
@@ -310,9 +328,229 @@ void Physics::RespawnEntity(U32 entityId)
 
 void Physics::Update()
 {
-	if (SceneManager::CurrentState() != EngineState::Playing) { return; }
+	if (SceneManager::CurrentState() != EngineState::Playing)
+	{
+		if (SceneManager::CurrentState() == EngineState::Editor)
+		{
+			SparseSet<MovingPlatform>& platSet = Registry::GetSet<MovingPlatform>();
+			for (U32 id : platSet.GetDenseEntities())
+			{
+				MovingPlatform& plat = platSet.Get(id);
+				if (plat.initialized) { plat.ResetRuntime(); }
+			}
+		}
+		return;
+	}
 
 	const F32 dt = (F32)Time::FixedDeltaTime();
+	const F32 unitPx = Tilemap::UnitSize();
+
+	// ---- Advance Moving Platforms & Carry Riders ----
+	SparseSet<MovingPlatform>& platSet = Registry::GetSet<MovingPlatform>();
+	SparseSet<ColliderAABB>& boxSet = Registry::GetSet<ColliderAABB>();
+	SparseSet<ColliderCircle>& circleSet = Registry::GetSet<ColliderCircle>();
+	SparseSet<ColliderCapsule>& capsuleSet = Registry::GetSet<ColliderCapsule>();
+	SparseSet<Rigidbody2D>& rbSet = Registry::GetSet<Rigidbody2D>();
+	std::span<const U32> rbEntities = rbSet.GetDenseEntities();
+	std::span<const U32> platEntities = platSet.GetDenseEntities();
+
+	auto BuildSweepProxy = [&](U32 entityId, ColliderAABB& outBox) -> bool {
+		if (boxSet.Has(entityId))
+		{
+			outBox = boxSet.Get(entityId);
+			return true;
+		}
+		if (circleSet.Has(entityId))
+		{
+			const ColliderCircle& cc = circleSet.Get(entityId);
+			outBox.halfExtents = { cc.radius, cc.radius };
+			outBox.offset = cc.offset;
+			outBox.isTrigger = cc.isTrigger;
+			outBox.isStatic = cc.isStatic;
+			return true;
+		}
+		if (capsuleSet.Has(entityId))
+		{
+			const ColliderCapsule& cap = capsuleSet.Get(entityId);
+			const F32 halfLen = Math::Max(cap.radius, cap.height * 0.5f);
+			outBox.halfExtents = (cap.direction == CapsuleDirection::Vertical)
+				? Vector2(cap.radius, halfLen)
+				: Vector2(halfLen, cap.radius);
+			outBox.offset = cap.offset;
+			outBox.isTrigger = cap.isTrigger;
+			outBox.isStatic = cap.isStatic;
+			return true;
+		}
+		return false;
+	};
+
+	auto EvalPlatformEase = [](PlatformEasing easing, F32 t) -> F32 {
+		t = Math::Clamp(t, 0.0f, 1.0f);
+		switch (easing)
+		{
+		case PlatformEasing::Smoothstep:
+			return t * t * (3.0f - 2.0f * t);
+		case PlatformEasing::EaseInOutSine:
+			return 0.5f * (1.0f - std::cos(t * 3.14159265f));
+		case PlatformEasing::Linear:
+		default:
+			return t;
+		}
+	};
+
+	const bool hasPlatforms = !platEntities.empty();
+	Hashmap<U32, U32> prevRiderPlatform;
+	Hashmap<U32, F32> prevBodyPosY;
+
+	if (hasPlatforms)
+	{
+		for (U32 id : platEntities)
+		{
+			if (!Registry::IsAlive(id)) { continue; }
+			MovingPlatform& plat = platSet.Get(id);
+			Transform2D& trans = Registry::GetTransform(id);
+
+			const Vector2 offsetPx = plat.moveOffset * unitPx;
+			const F32 pathDistUnits = Math::Length(plat.moveOffset);
+
+			if (!plat.initialized)
+			{
+				plat.originPosition = trans.position;
+				plat.progress = Math::Clamp(plat.startPhase, 0.0f, 1.0f);
+				plat.direction = 1.0f;
+				plat.pauseTimer = 0.0f;
+				plat.triggered = false;
+				plat.initialized = true;
+				if (plat.progress > 0.0f)
+				{
+					trans.position = plat.originPosition + offsetPx * EvalPlatformEase(plat.easing, plat.progress);
+					Registry::SyncPreviousTransform(id);
+				}
+			}
+
+			const Vector2 oldPos = trans.position;
+			plat.lastDelta = { 0.0f, 0.0f };
+			plat.currentVelocity = { 0.0f, 0.0f };
+
+			const bool canMove = plat.active && pathDistUnits > 1e-4f && plat.speed > 1e-4f &&
+				(plat.moveMode != PlatformMoveMode::Triggered || plat.triggered);
+
+			if (canMove)
+			{
+				if (plat.pauseTimer > 0.0f)
+				{
+					plat.pauseTimer = Math::Max(0.0f, plat.pauseTimer - dt);
+				}
+				else
+				{
+					const F32 dp = (plat.speed / pathDistUnits) * dt;
+					plat.progress += dp * plat.direction;
+
+					switch (plat.moveMode)
+					{
+					case PlatformMoveMode::PingPong:
+						if (plat.progress >= 1.0f)
+						{
+							plat.progress = 1.0f;
+							plat.direction = -1.0f;
+							plat.pauseTimer = Math::Max(0.0f, plat.pauseAtEnds);
+						}
+						else if (plat.progress <= 0.0f)
+						{
+							plat.progress = 0.0f;
+							plat.direction = 1.0f;
+							plat.pauseTimer = Math::Max(0.0f, plat.pauseAtEnds);
+						}
+						break;
+
+					case PlatformMoveMode::Loop:
+						if (plat.progress >= 1.0f)
+						{
+							plat.progress = std::fmod(plat.progress, 1.0f);
+							if (plat.pauseAtEnds > 0.0f)
+							{
+								plat.progress = 0.0f;
+								plat.pauseTimer = plat.pauseAtEnds;
+							}
+						}
+						break;
+
+					case PlatformMoveMode::Once:
+						if (plat.progress >= 1.0f)
+						{
+							plat.progress = 1.0f;
+							plat.active = false;
+						}
+						break;
+
+					case PlatformMoveMode::Triggered:
+						if (plat.progress >= 1.0f)
+						{
+							plat.progress = 1.0f;
+							plat.direction = -1.0f;
+							plat.pauseTimer = Math::Max(0.0f, plat.pauseAtEnds);
+						}
+						else if (plat.progress <= 0.0f)
+						{
+							plat.progress = 0.0f;
+							plat.direction = 1.0f;
+							plat.triggered = false;
+							plat.pauseTimer = 0.0f;
+						}
+						break;
+					}
+				}
+
+				const Vector2 newPos = plat.originPosition + offsetPx * EvalPlatformEase(plat.easing, plat.progress);
+				trans.position = newPos;
+				plat.lastDelta = newPos - oldPos;
+				plat.currentVelocity = (dt > 1e-6f) ? (plat.lastDelta / dt) : Vector2{ 0.0f, 0.0f };
+			}
+		}
+
+		// Record pre-step rider state and carry riders currently standing on a moving platform
+		for (U32 id : rbEntities)
+		{
+			if (!Registry::IsAlive(id) || platSet.Has(id)) { continue; }
+			Rigidbody2D& body = rbSet.Get(id);
+			Transform2D& transform = Registry::GetTransform(id);
+
+			prevBodyPosY.Insert(id, transform.position.y);
+			if (body.standingPlatformId != U32_MAX)
+			{
+				prevRiderPlatform.Insert(id, body.standingPlatformId);
+			}
+
+			if (body.standingPlatformId != U32_MAX &&
+				Registry::IsAlive(body.standingPlatformId) &&
+				platSet.Has(body.standingPlatformId) &&
+				body.dropThroughTimer <= 0.0f &&
+				body.velocity.y >= -1.0f)
+			{
+				const MovingPlatform& plat = platSet.Get(body.standingPlatformId);
+				if (plat.carryRiders && (std::abs(plat.lastDelta.x) > 1e-5f || std::abs(plat.lastDelta.y) > 1e-5f))
+				{
+					ColliderAABB proxy{};
+					if (BuildSweepProxy(id, proxy) && !proxy.isTrigger && !proxy.isStatic)
+					{
+						Vector2 carryVel = (dt > 1e-6f) ? (plat.lastDelta / dt) : Vector2{ 0.0f, 0.0f };
+						if (std::abs(carryVel.x) > 1e-4f)
+						{
+							Tilemap::SweepX(transform, proxy, carryVel, dt, nullptr);
+						}
+						if (std::abs(carryVel.y) > 1e-4f)
+						{
+							Tilemap::SweepY(transform, proxy, carryVel, dt, true, nullptr);
+						}
+					}
+					else
+					{
+						transform.position += plat.lastDelta;
+					}
+				}
+			}
+		}
+	}
 
 	ComponentView<Hurtbox> allHurtboxes = Registry::View<Hurtbox>();
 	for (U32 i = 0; i < allHurtboxes.Size(); ++i)
@@ -399,12 +637,6 @@ void Physics::Update()
 		}
 	}
 
-	SparseSet<ColliderAABB>& boxSet = Registry::GetSet<ColliderAABB>();
-	SparseSet<ColliderCircle>& circleSet = Registry::GetSet<ColliderCircle>();
-	SparseSet<ColliderCapsule>& capsuleSet = Registry::GetSet<ColliderCapsule>();
-	SparseSet<Rigidbody2D>& rbSet = Registry::GetSet<Rigidbody2D>();
-	std::span<const U32> rbEntities = rbSet.GetDenseEntities();
-
 	std::mutex tileEventMutex;
 	Vector<HazardEvent> pendingHazards;
 	Hashset<U64> currentTileTriggers;
@@ -420,35 +652,10 @@ void Physics::Update()
 			for (U32 i = start; i < end; ++i)
 			{
 				U32 id = rbEntities[i];
+				if (platSet.Has(id)) { continue; }
 
 				ColliderAABB collider{};
-				bool hasCollider = false;
-				if (boxSet.Has(id))
-				{
-					collider = boxSet.Get(id);
-					hasCollider = true;
-				}
-				else if (circleSet.Has(id))
-				{
-					const ColliderCircle& cc = circleSet.Get(id);
-					collider.halfExtents = { cc.radius, cc.radius };
-					collider.offset = cc.offset;
-					collider.isTrigger = cc.isTrigger;
-					collider.isStatic = cc.isStatic;
-					hasCollider = true;
-				}
-				else if (capsuleSet.Has(id))
-				{
-					const ColliderCapsule& cap = capsuleSet.Get(id);
-					const F32 halfLen = Math::Max(cap.radius, cap.height * 0.5f);
-					collider.halfExtents = (cap.direction == CapsuleDirection::Vertical)
-						? Vector2(cap.radius, halfLen)
-						: Vector2(halfLen, cap.radius);
-					collider.offset = cap.offset;
-					collider.isTrigger = cap.isTrigger;
-					collider.isStatic = cap.isStatic;
-					hasCollider = true;
-				}
+				bool hasCollider = BuildSweepProxy(id, collider);
 
 				if (!hasCollider || collider.isTrigger || collider.isStatic) { continue; }
 
@@ -487,6 +694,8 @@ void Physics::Update()
 				body.isAgainstWall = false;
 				body.isOnSlippery = false;
 				body.wallNormalX = 0.0f;
+				body.standingPlatformId = U32_MAX;
+				body.onOneWayPlatform = false;
 
 				U32 hitXType = (U32)CollisionType::None;
 				if (Tilemap::SweepX(transform, collider, body.velocity, dt, &hitXType))
@@ -502,6 +711,7 @@ void Physics::Update()
 					if (prevVelY > 0.0f)
 					{
 						body.isGrounded = true;
+						body.platformVelocity = { 0.0f, 0.0f };
 						if (hitYType == (U32)CollisionType::Slippery) { body.isOnSlippery = true; }
 					}
 					else if (prevVelY < 0.0f)
@@ -510,7 +720,6 @@ void Physics::Update()
 					}
 				}
 
-				const F32 unitPx = Tilemap::UnitSize();
 				const Vector2 colOffPx = collider.offset * transform.scale * unitPx;
 				const Vector2 colHalfPx = collider.halfExtents * Math::Abs(transform.scale) * unitPx;
 
@@ -521,6 +730,7 @@ void Physics::Update()
 					if (Tilemap::ProbeGround(transform, collider, ignoreOneWay, wasGrounded, snapDist, &groundHitType))
 					{
 						body.isGrounded = true;
+						body.platformVelocity = { 0.0f, 0.0f };
 						if (groundHitType == (U32)CollisionType::Slippery) { body.isOnSlippery = true; }
 					}
 				}
@@ -583,14 +793,16 @@ void Physics::Update()
 		Vector2 p0{ 0.0f, 0.0f };          // Capsule segment start
 		Vector2 p1{ 0.0f, 0.0f };          // Capsule segment end
 		F32 radius = 0.0f;                 // Circle / Capsule
+		F32 topY = 0.0f;
+		F32 bottomY = 0.0f;
 		U32 layer = PhysicsLayer::Default;
 		U32 mask = PhysicsLayer::All;
 		bool isTrigger = false;
 		bool isStatic = false;
+		bool isPlatform = false;
 		bool dynamic = false;
 	};
 
-	const F32 unitPx = Tilemap::UnitSize();
 	Vector<ActiveCollider> activeCols;
 	activeCols.Reserve(boxSet.GetDenseEntities().size() + circleSet.GetDenseEntities().size() + capsuleSet.GetDenseEntities().size());
 
@@ -604,11 +816,14 @@ void Physics::Update()
 		ac.kind = ColliderShapeKind::Box;
 		ac.center = w.position + c.offset * w.scale * unitPx;
 		ac.halfExtents = c.halfExtents * Math::Abs(w.scale) * unitPx;
+		ac.topY = ac.center.y - ac.halfExtents.y;
+		ac.bottomY = ac.center.y + ac.halfExtents.y;
 		ac.layer = c.layer;
 		ac.mask = c.mask;
 		ac.isTrigger = c.isTrigger;
 		ac.isStatic = c.isStatic;
-		ac.dynamic = rbSet.Has(id) && !c.isStatic && !c.isTrigger;
+		ac.isPlatform = platSet.Has(id);
+		ac.dynamic = rbSet.Has(id) && !c.isStatic && !c.isTrigger && !ac.isPlatform;
 		activeCols.Push(ac);
 	}
 
@@ -623,11 +838,14 @@ void Physics::Update()
 		ac.kind = ColliderShapeKind::Circle;
 		ac.center = w.position + c.offset * w.scale * unitPx;
 		ac.radius = Math::Max(1.0f, c.radius * maxScale * unitPx);
+		ac.topY = ac.center.y - ac.radius;
+		ac.bottomY = ac.center.y + ac.radius;
 		ac.layer = c.layer;
 		ac.mask = c.mask;
 		ac.isTrigger = c.isTrigger;
 		ac.isStatic = c.isStatic;
-		ac.dynamic = rbSet.Has(id) && !c.isStatic && !c.isTrigger;
+		ac.isPlatform = platSet.Has(id);
+		ac.dynamic = rbSet.Has(id) && !c.isStatic && !c.isTrigger && !ac.isPlatform;
 		activeCols.Push(ac);
 	}
 
@@ -660,11 +878,14 @@ void Physics::Update()
 			ac.p0 = { center.x - segHalf, center.y };
 			ac.p1 = { center.x + segHalf, center.y };
 		}
+		ac.topY = Math::Min(ac.p0.y, ac.p1.y) - ac.radius;
+		ac.bottomY = Math::Max(ac.p0.y, ac.p1.y) + ac.radius;
 		ac.layer = c.layer;
 		ac.mask = c.mask;
 		ac.isTrigger = c.isTrigger;
 		ac.isStatic = c.isStatic;
-		ac.dynamic = rbSet.Has(id) && !c.isStatic && !c.isTrigger;
+		ac.isPlatform = platSet.Has(id);
+		ac.dynamic = rbSet.Has(id) && !c.isStatic && !c.isTrigger && !ac.isPlatform;
 		activeCols.Push(ac);
 	}
 
@@ -887,24 +1108,94 @@ void Physics::Update()
 			else if (dynamicA)
 			{
 				Rigidbody2D& rbA = Registry::GetComponent<Rigidbody2D>(idA);
+				const bool bIsPlat = colB.isPlatform;
+				if (bIsPlat)
+				{
+					MovingPlatform& plat = platSet.Get(idB);
+					if (plat.oneWay)
+					{
+						if (rbA.dropThroughTimer > 0.0f) { continue; }
+						const bool wasOnThis = (prevRiderPlatform.Contains(idA) && prevRiderPlatform[idA] == idB);
+						if (!wasOnThis)
+						{
+							if (normal.y <= 0.5f) { continue; }
+							if (rbA.velocity.y - plat.currentVelocity.y < -25.0f) { continue; }
+							const F32 prevPosY = prevBodyPosY.Contains(idA) ? prevBodyPosY[idA] : transA.position.y;
+							const F32 prevBottomA = colA.bottomY + (prevPosY - transA.position.y);
+							const F32 prevTopB = colB.topY - plat.lastDelta.y;
+							if (prevBottomA > prevTopB + Math::Max(4.0f, std::abs(plat.lastDelta.y) + 2.0f)) { continue; }
+						}
+						else if (normal.y <= 0.5f || rbA.velocity.y < -1.0f)
+						{
+							continue;
+						}
+					}
+				}
+
 				transA.position -= normal * pen;
 
 				const F32 vn = Math::Dot(rbA.velocity, normal);
 				if (vn > 0.0f) { rbA.velocity -= normal * vn; }
 
-				if (normal.y > 0.5f) { rbA.isGrounded = true; }
+				if (normal.y > 0.5f)
+				{
+					rbA.isGrounded = true;
+					if (bIsPlat)
+					{
+						MovingPlatform& plat = platSet.Get(idB);
+						rbA.standingPlatformId = idB;
+						rbA.platformVelocity = plat.currentVelocity;
+						rbA.onOneWayPlatform = plat.oneWay;
+						if (plat.moveMode == PlatformMoveMode::Triggered) { plat.triggered = true; }
+					}
+				}
 				else if (normal.y < -0.5f) { rbA.isTouchingCeiling = true; }
 				if (std::abs(normal.x) > 0.5f) { rbA.isAgainstWall = true; rbA.wallNormalX = -normal.x; }
 			}
 			else if (dynamicB)
 			{
 				Rigidbody2D& rbB = Registry::GetComponent<Rigidbody2D>(idB);
+				const bool aIsPlat = colA.isPlatform;
+				if (aIsPlat)
+				{
+					MovingPlatform& plat = platSet.Get(idA);
+					if (plat.oneWay)
+					{
+						if (rbB.dropThroughTimer > 0.0f) { continue; }
+						const bool wasOnThis = (prevRiderPlatform.Contains(idB) && prevRiderPlatform[idB] == idA);
+						if (!wasOnThis)
+						{
+							if (normal.y >= -0.5f) { continue; }
+							if (rbB.velocity.y - plat.currentVelocity.y < -25.0f) { continue; }
+							const F32 prevPosY = prevBodyPosY.Contains(idB) ? prevBodyPosY[idB] : transB.position.y;
+							const F32 prevBottomB = colB.bottomY + (prevPosY - transB.position.y);
+							const F32 prevTopA = colA.topY - plat.lastDelta.y;
+							if (prevBottomB > prevTopA + Math::Max(4.0f, std::abs(plat.lastDelta.y) + 2.0f)) { continue; }
+						}
+						else if (normal.y >= -0.5f || rbB.velocity.y < -1.0f)
+						{
+							continue;
+						}
+					}
+				}
+
 				transB.position += normal * pen;
 
 				const F32 vn = Math::Dot(rbB.velocity, normal);
 				if (vn < 0.0f) { rbB.velocity -= normal * vn; }
 
-				if (normal.y < -0.5f) { rbB.isGrounded = true; }
+				if (normal.y < -0.5f)
+				{
+					rbB.isGrounded = true;
+					if (aIsPlat)
+					{
+						MovingPlatform& plat = platSet.Get(idA);
+						rbB.standingPlatformId = idA;
+						rbB.platformVelocity = plat.currentVelocity;
+						rbB.onOneWayPlatform = plat.oneWay;
+						if (plat.moveMode == PlatformMoveMode::Triggered) { plat.triggered = true; }
+					}
+				}
 				else if (normal.y > 0.5f) { rbB.isTouchingCeiling = true; }
 				if (std::abs(normal.x) > 0.5f) { rbB.isAgainstWall = true; rbB.wallNormalX = normal.x; }
 			}
@@ -912,6 +1203,53 @@ void Physics::Update()
 			if (collisionCallback || Events::HasSubscribers<CollisionManifold>())
 			{
 				pendingCollisions.Push(CollisionManifold{ idA, idB, normal, pen, true });
+			}
+		}
+	}
+
+	// Keep riders glued to moving platforms across tiny floating-point / zero-gravity gaps
+	if (hasPlatforms)
+	{
+		for (U64 i = 0; i < colCount; ++i)
+		{
+			const ActiveCollider& dynCol = activeCols[i];
+			if (!dynCol.dynamic) { continue; }
+			const U32 dynId = dynCol.entityId;
+			Rigidbody2D& rb = Registry::GetComponent<Rigidbody2D>(dynId);
+			if (rb.isGrounded || rb.velocity.y < -1.0f || rb.dropThroughTimer > 0.0f) { continue; }
+			if (!prevRiderPlatform.Contains(dynId)) { continue; }
+
+			const U32 platId = prevRiderPlatform[dynId];
+			if (!Registry::IsAlive(platId) || !platSet.Has(platId)) { continue; }
+
+			for (U64 j = 0; j < colCount; ++j)
+			{
+				const ActiveCollider& platCol = activeCols[j];
+				if (platCol.entityId != platId) { continue; }
+
+				const F32 dynHalfX = (dynCol.kind == ColliderShapeKind::Box) ? dynCol.halfExtents.x
+					: ((dynCol.kind == ColliderShapeKind::Circle) ? dynCol.radius
+					: (Math::Max(std::abs(dynCol.p1.x - dynCol.center.x), std::abs(dynCol.p0.x - dynCol.center.x)) + dynCol.radius));
+				const F32 platHalfX = (platCol.kind == ColliderShapeKind::Box) ? platCol.halfExtents.x
+					: ((platCol.kind == ColliderShapeKind::Circle) ? platCol.radius
+					: (Math::Max(std::abs(platCol.p1.x - platCol.center.x), std::abs(platCol.p0.x - platCol.center.x)) + platCol.radius));
+
+				if (std::abs(dynCol.center.x - platCol.center.x) < (dynHalfX + platHalfX - 0.5f))
+				{
+					const F32 gap = platCol.topY - dynCol.bottomY;
+					if (gap >= -1.0f && gap <= 2.5f)
+					{
+						Transform2D& dynTrans = Registry::GetTransform(dynId);
+						dynTrans.position.y += gap;
+						rb.velocity.y = 0.0f;
+						rb.isGrounded = true;
+						MovingPlatform& plat = platSet.Get(platId);
+						rb.standingPlatformId = platId;
+						rb.platformVelocity = plat.currentVelocity;
+						rb.onOneWayPlatform = plat.oneWay;
+					}
+				}
+				break;
 			}
 		}
 	}
