@@ -72,13 +72,116 @@ namespace
 	{
 		switch (tool)
 		{
-		case EditorTool::Brush:  return "Brush";
-		case EditorTool::Eraser: return "Eraser";
-		case EditorTool::Fill:   return "Fill";
-		case EditorTool::Select: return "Picker";
-		case EditorTool::Light:  return "Light";
-		case EditorTool::Entity: return "Entity";
+		case EditorTool::Brush:   return "Brush";
+		case EditorTool::Eraser:  return "Eraser";
+		case EditorTool::Fill:    return "Fill";
+		case EditorTool::Rect:    return "Rect";
+		case EditorTool::Line:    return "Line";
+		case EditorTool::Ellipse: return "Ellipse";
+		case EditorTool::Stamp:   return "Stamp";
+		case EditorTool::Select:  return "Picker";
+		case EditorTool::Light:   return "Light";
+		case EditorTool::Entity:  return "Entity";
 		default:                 return "Unknown";
+		}
+	}
+
+	void CollectBrushCells(Vector2Int center, I32 brushSize, Vector<Vector2Int>& out)
+	{
+		const I32 sz = Math::Clamp(brushSize, 1, 7);
+		const I32 halfMin = -(sz / 2);
+		const I32 halfMax = halfMin + sz - 1;
+		for (I32 dy = halfMin; dy <= halfMax; ++dy)
+		{
+			for (I32 dx = halfMin; dx <= halfMax; ++dx)
+			{
+				out.Push({ center.x + dx, center.y + dy });
+			}
+		}
+	}
+
+	void CollectRectCells(Vector2Int a, Vector2Int b, bool hollow, I32 borderThickness, Vector<Vector2Int>& out)
+	{
+		const I32 minX = Math::Min(a.x, b.x);
+		const I32 maxX = Math::Max(a.x, b.x);
+		const I32 minY = Math::Min(a.y, b.y);
+		const I32 maxY = Math::Max(a.y, b.y);
+		const I32 t = Math::Clamp(borderThickness, 1, 7);
+		for (I32 y = minY; y <= maxY; ++y)
+		{
+			for (I32 x = minX; x <= maxX; ++x)
+			{
+				if (hollow && x >= (minX + t) && x <= (maxX - t) && y >= (minY + t) && y <= (maxY - t)) { continue; }
+				out.Push({ x, y });
+			}
+		}
+	}
+
+	void CollectLineCells(Vector2Int a, Vector2Int b, I32 brushSize, bool snap45, Vector<Vector2Int>& out)
+	{
+		if (snap45)
+		{
+			const I32 dx = b.x - a.x;
+			const I32 dy = b.y - a.y;
+			const I32 adx = std::abs(dx);
+			const I32 ady = std::abs(dy);
+			if (adx > ady * 2)      { b.y = a.y; }
+			else if (ady > adx * 2) { b.x = a.x; }
+			else
+			{
+				const I32 d = Math::Max(adx, ady);
+				b.x = a.x + (dx >= 0 ? d : -d);
+				b.y = a.y + (dy >= 0 ? d : -d);
+			}
+		}
+
+		I32 x0 = a.x, y0 = a.y;
+		const I32 x1 = b.x, y1 = b.y;
+		const I32 dx = std::abs(x1 - x0);
+		const I32 dy = -std::abs(y1 - y0);
+		const I32 sx = (x0 < x1) ? 1 : -1;
+		const I32 sy = (y0 < y1) ? 1 : -1;
+		I32 err = dx + dy;
+
+		while (true)
+		{
+			CollectBrushCells({ x0, y0 }, brushSize, out);
+			if (x0 == x1 && y0 == y1) { break; }
+			const I32 e2 = 2 * err;
+			if (e2 >= dy) { err += dy; x0 += sx; }
+			if (e2 <= dx) { err += dx; y0 += sy; }
+		}
+	}
+
+	void CollectEllipseCells(Vector2Int a, Vector2Int b, bool hollow, I32 borderThickness, Vector<Vector2Int>& out)
+	{
+		const I32 minX = Math::Min(a.x, b.x);
+		const I32 maxX = Math::Max(a.x, b.x);
+		const I32 minY = Math::Min(a.y, b.y);
+		const I32 maxY = Math::Max(a.y, b.y);
+		const F32 cx = (static_cast<F32>(minX + maxX)) * 0.5f;
+		const F32 cy = (static_cast<F32>(minY + maxY)) * 0.5f;
+		const F32 rx = Math::Max(0.5f, static_cast<F32>(maxX - minX) * 0.5f + 0.5f);
+		const F32 ry = Math::Max(0.5f, static_cast<F32>(maxY - minY) * 0.5f + 0.5f);
+		const F32 t = static_cast<F32>(Math::Clamp(borderThickness, 1, 7));
+		const F32 innerRx = Math::Max(0.0f, rx - t);
+		const F32 innerRy = Math::Max(0.0f, ry - t);
+
+		for (I32 y = minY; y <= maxY; ++y)
+		{
+			for (I32 x = minX; x <= maxX; ++x)
+			{
+				const F32 nx = (static_cast<F32>(x) - cx) / rx;
+				const F32 ny = (static_cast<F32>(y) - cy) / ry;
+				if ((nx * nx + ny * ny) > 1.0f) { continue; }
+				if (hollow && innerRx > 0.25f && innerRy > 0.25f)
+				{
+					const F32 inx = (static_cast<F32>(x) - cx) / innerRx;
+					const F32 iny = (static_cast<F32>(y) - cy) / innerRy;
+					if ((inx * inx + iny * iny) <= 1.0f) { continue; }
+				}
+				out.Push({ x, y });
+			}
 		}
 	}
 
@@ -147,6 +250,8 @@ ScrollAreaEntities Editor::leftToolsScroll{};
 ScrollAreaEntities Editor::leftProjectScroll{};
 Entity Editor::toolButtons[(U32)EditorTool::Count]{};
 Entity Editor::layerButtons[(U32)TileLayer::Count]{};
+Entity Editor::brushSizeLabel;
+Entity Editor::hollowShapeCheckbox;
 Entity Editor::showGridCheckbox;
 Entity Editor::showCollisionCheckbox;
 
@@ -272,6 +377,19 @@ String Editor::currentSceneType = "Default";
 Vector2Int Editor::hoveredTileCoord{ 0, 0 };
 bool Editor::hasHoveredTile = false;
 
+I32 Editor::tileBrushSize = 1;
+bool Editor::tileShapeHollow = false;
+bool Editor::tileShapeDragging = false;
+bool Editor::tileShapeEraseMode = false;
+Vector2Int Editor::tileShapeStart{ 0, 0 };
+Vector2Int Editor::tileShapeEnd{ 0, 0 };
+bool Editor::stampCapturing = false;
+Vector2Int Editor::stampCaptureStart{ 0, 0 };
+Vector2Int Editor::stampCaptureEnd{ 0, 0 };
+I32 Editor::stampWidth = 0;
+I32 Editor::stampHeight = 0;
+Vector<Tile> Editor::stampTiles{};
+
 Tileset Editor::editingTileset{};
 String Editor::editingTilesetOriginalKey;
 U16 Editor::editingSelectedTile = 0;
@@ -312,8 +430,20 @@ F32 Editor::defaultLightIntensity = 8.0f;
 
 AssetId Editor::activePrefabId = InvalidAssetId;
 U32 Editor::selectedEntityId = U32_MAX;
+Vector<U32> Editor::selectedEntityIds{};
 bool Editor::draggingEntity = false;
 Vector2 Editor::entityDragOffset{ 0.0f, 0.0f };
+Editor::GizmoMode Editor::gizmoMode = Editor::GizmoMode::Move;
+Editor::GizmoAxis Editor::activeGizmoAxis = Editor::GizmoAxis::None;
+Editor::GizmoAxis Editor::hoveredGizmoAxis = Editor::GizmoAxis::None;
+Vector2 Editor::gizmoDragStartMouse{ 0.0f, 0.0f };
+Vector2 Editor::gizmoDragStartPivot{ 0.0f, 0.0f };
+F32 Editor::gizmoDragStartAngle = 0.0f;
+Vector<std::pair<U32, Transform2D>> Editor::gizmoInitialTransforms{};
+bool Editor::marqueeSelecting = false;
+Vector2 Editor::marqueeStartWorld{ 0.0f, 0.0f };
+Vector2 Editor::marqueeEndWorld{ 0.0f, 0.0f };
+bool Editor::marqueeAdditive = false;
 bool Editor::entityPaletteDirty = false;
 bool Editor::showAddComponentMenu = false;
 F32 Editor::savedEntityPaletteScrollY = 0.0f;
@@ -731,10 +861,60 @@ void Editor::BuildLeftSidebar()
 		toolButtons[(U32)tool] = btn.entity;
 	};
 
-	CreateToolBtn("Brush", EditorTool::Brush);
-	CreateToolBtn("Eraser", EditorTool::Eraser);
-	CreateToolBtn("Fill", EditorTool::Fill);
-	CreateToolBtn("Picker", EditorTool::Select);
+	CreateToolBtn("Brush (B)", EditorTool::Brush);
+	CreateToolBtn("Eraser (E)", EditorTool::Eraser);
+	CreateToolBtn("Fill (G)", EditorTool::Fill);
+	CreateToolBtn("Rect (U)", EditorTool::Rect);
+	CreateToolBtn("Line (K)", EditorTool::Line);
+	CreateToolBtn("Ellipse (O)", EditorTool::Ellipse);
+	CreateToolBtn("Stamp (M)", EditorTool::Stamp);
+	CreateToolBtn("Picker (I)", EditorTool::Select);
+
+	CollapsibleSectionEntities optsSec = UI::CreateCollapsibleSection(
+		{ { 0_px, 0_px }, { 100_pw, 26_px } }, "TOOL OPTIONS", leftToolsScroll.content,
+		false, true, { 0.72f, 0.48f, 0.92f, 1.0f }, true
+	);
+
+	{
+		Entity sizeRow = UI::CreateContainer({ { 0_px, 0_px }, { 100_pw, 26_px } }, optsSec.body);
+		UILayoutGroup& sRowLay = sizeRow.AddComponent<UILayoutGroup>();
+		sRowLay.direction = UILayoutGroup::Direction::Horizontal;
+		sRowLay.spacing = 4.0f;
+
+		Button decBtn = UI::CreateButton({ { 0_px, 0_px }, { 26_px, 24_px } }, "-", ColButtonIdle, sizeRow, true, true);
+		decBtn.interactable.onClickName = "Editor_BrushSizeDec";
+		UI::RegisterAction("Editor_BrushSizeDec", []() {
+			tileBrushSize = Math::Clamp(tileBrushSize - 1, 1, 7);
+			if (brushSizeLabel.Valid() && Registry::IsAlive(brushSizeLabel.Id()))
+			{
+				Registry::GetComponent<UIText>(brushSizeLabel.Id()).text = String(FORMAT, "Size: ", tileBrushSize, "x", tileBrushSize);
+			}
+		});
+
+		brushSizeLabel = UI::CreateText({ { 0_px, 0_px }, { 100_px, 24_px } }, "Size: 1x1", 11_px, false, true, ColTextPrimary, sizeRow);
+		brushSizeLabel.GetComponent<UIText>().verticalCenter = true;
+		brushSizeLabel.GetComponent<UIText>().alignment = TextAlignment::Center;
+		brushSizeLabel.AddComponent<UIIgnoreHitTest>();
+
+		Button incBtn = UI::CreateButton({ { 0_px, 0_px }, { 26_px, 24_px } }, "+", ColButtonIdle, sizeRow, true, true);
+		incBtn.interactable.onClickName = "Editor_BrushSizeInc";
+		UI::RegisterAction("Editor_BrushSizeInc", []() {
+			tileBrushSize = Math::Clamp(tileBrushSize + 1, 1, 7);
+			if (brushSizeLabel.Valid() && Registry::IsAlive(brushSizeLabel.Id()))
+			{
+				Registry::GetComponent<UIText>(brushSizeLabel.Id()).text = String(FORMAT, "Size: ", tileBrushSize, "x", tileBrushSize);
+			}
+		});
+	}
+
+	hollowShapeCheckbox = UI::CreateCheckbox({ { 0_px, 0_px }, { 18_px, 18_px } }, "Hollow Shape", tileShapeHollow, optsSec.body, true);
+	Registry::GetComponent<UICheckbox>(hollowShapeCheckbox.Id()).onToggleName = "Editor_HollowShape";
+	UI::RegisterAction("Editor_HollowShape", []() {
+		if (hollowShapeCheckbox.Valid() && Registry::IsAlive(hollowShapeCheckbox.Id()))
+		{
+			tileShapeHollow = Registry::GetComponent<UICheckbox>(hollowShapeCheckbox.Id()).checked;
+		}
+	});
 
 	CollapsibleSectionEntities layersSec = UI::CreateCollapsibleSection(
 		{ { 0_px, 0_px }, { 100_pw, 26_px } }, "LAYERS", leftToolsScroll.content,
@@ -1466,8 +1646,7 @@ void Editor::OnProjectOpened()
 	draggingLight = false;
 	lightPaletteDirty = true;
 	activePrefabId = InvalidAssetId;
-	selectedEntityId = U32_MAX;
-	draggingEntity = false;
+	ClearEntitySelection();
 	showAddComponentMenu = false;
 	entityPaletteDirty = true;
 	hierarchyWindowDirty = true;
@@ -1513,8 +1692,7 @@ void Editor::OnProjectClosed()
 	draggingLight = false;
 	lightPaletteDirty = true;
 	activePrefabId = InvalidAssetId;
-	selectedEntityId = U32_MAX;
-	draggingEntity = false;
+	ClearEntitySelection();
 	showAddComponentMenu = false;
 	entityPaletteDirty = true;
 	hierarchyWindowDirty = true;
@@ -1663,6 +1841,7 @@ void Editor::Update()
 			HandleViewportInput();
 			SubmitEditorLightGizmos();
 			SubmitEditorEntityGizmos();
+			SubmitEditorTileToolPreview();
 		}
 		else
 		{
@@ -1736,9 +1915,9 @@ void Editor::HandleShortcuts()
 		{
 			return;
 		}
-		if (selectedEntityId != U32_MAX || selectedLightEntity != U32_MAX)
+		if (selectedEntityId != U32_MAX || !selectedEntityIds.Empty() || selectedLightEntity != U32_MAX)
 		{
-			selectedEntityId = U32_MAX;
+			ClearEntitySelection();
 			selectedLightEntity = U32_MAX;
 			showAddComponentMenu = false;
 			entityPaletteDirty = true;
@@ -1770,7 +1949,23 @@ void Editor::HandleShortcuts()
 		return;
 	}
 
-	if (IsCtrlDown() && Input::OnButtonDown(ButtonCode::D) && activeTool == EditorTool::Entity && selectedEntityId != U32_MAX)
+	if (IsCtrlDown() && Input::OnButtonDown(ButtonCode::A) && activeTool == EditorTool::Entity)
+	{
+		Vector<U32> allEnts = GetWorldSceneEntities();
+		selectedEntityIds.Clear();
+		for (U32 id : allEnts)
+		{
+			selectedEntityIds.Push(id);
+		}
+		selectedEntityId = selectedEntityIds.Empty() ? U32_MAX : selectedEntityIds[0];
+		showAddComponentMenu = false;
+		entityPaletteDirty = true;
+		hierarchyWindowDirty = true;
+		return;
+	}
+
+	if (IsCtrlDown() && Input::OnButtonDown(ButtonCode::D) && activeTool == EditorTool::Entity &&
+		(selectedEntityId != U32_MAX || !selectedEntityIds.Empty()))
 	{
 		DuplicateSelectedEntity();
 		return;
@@ -1793,10 +1988,33 @@ void Editor::HandleShortcuts()
 		return;
 	}
 
-	if (Input::OnButtonDown(ButtonCode::B)) { activeTool = EditorTool::Brush; lastTileTool = activeTool; SyncRightPaletteMode(); RefreshButtonHighlights(); }
+	if (activeTool == EditorTool::Entity && Input::OnButtonDown(ButtonCode::W)) { gizmoMode = GizmoMode::Move; entityPaletteDirty = true; }
+	else if (activeTool == EditorTool::Entity && Input::OnButtonDown(ButtonCode::E)) { gizmoMode = GizmoMode::Rotate; entityPaletteDirty = true; }
+	else if (activeTool == EditorTool::Entity && Input::OnButtonDown(ButtonCode::R)) { gizmoMode = GizmoMode::Scale; entityPaletteDirty = true; }
+	else if (Input::OnButtonDown(ButtonCode::B)) { activeTool = EditorTool::Brush; lastTileTool = activeTool; SyncRightPaletteMode(); RefreshButtonHighlights(); }
 	else if (Input::OnButtonDown(ButtonCode::E)) { activeTool = EditorTool::Eraser; lastTileTool = activeTool; SyncRightPaletteMode(); RefreshButtonHighlights(); }
 	else if (Input::OnButtonDown(ButtonCode::G)) { activeTool = EditorTool::Fill; lastTileTool = activeTool; SyncRightPaletteMode(); RefreshButtonHighlights(); }
+	else if (Input::OnButtonDown(ButtonCode::U)) { activeTool = EditorTool::Rect; lastTileTool = activeTool; SyncRightPaletteMode(); RefreshButtonHighlights(); }
+	else if (Input::OnButtonDown(ButtonCode::K)) { activeTool = EditorTool::Line; lastTileTool = activeTool; SyncRightPaletteMode(); RefreshButtonHighlights(); }
+	else if (Input::OnButtonDown(ButtonCode::O)) { activeTool = EditorTool::Ellipse; lastTileTool = activeTool; SyncRightPaletteMode(); RefreshButtonHighlights(); }
+	else if (Input::OnButtonDown(ButtonCode::M)) { activeTool = EditorTool::Stamp; lastTileTool = activeTool; SyncRightPaletteMode(); RefreshButtonHighlights(); }
 	else if (Input::OnButtonDown(ButtonCode::I)) { activeTool = EditorTool::Select; lastTileTool = activeTool; SyncRightPaletteMode(); RefreshButtonHighlights(); }
+	else if (Input::OnButtonDown(ButtonCode::OemOBracket))
+	{
+		tileBrushSize = Math::Clamp(tileBrushSize - 1, 1, 7);
+		if (brushSizeLabel.Valid() && Registry::IsAlive(brushSizeLabel.Id()))
+		{
+			Registry::GetComponent<UIText>(brushSizeLabel.Id()).text = String(FORMAT, "Size: ", tileBrushSize, "x", tileBrushSize);
+		}
+	}
+	else if (Input::OnButtonDown(ButtonCode::OemCBracket))
+	{
+		tileBrushSize = Math::Clamp(tileBrushSize + 1, 1, 7);
+		if (brushSizeLabel.Valid() && Registry::IsAlive(brushSizeLabel.Id()))
+		{
+			Registry::GetComponent<UIText>(brushSizeLabel.Id()).text = String(FORMAT, "Size: ", tileBrushSize, "x", tileBrushSize);
+		}
+	}
 	else if (Input::OnButtonDown(ButtonCode::L)) { activeTool = EditorTool::Light; SyncRightPaletteMode(); RefreshButtonHighlights(); }
 	else if (Input::OnButtonDown(ButtonCode::P)) { activeTool = EditorTool::Entity; SyncRightPaletteMode(); RefreshButtonHighlights(); }
 	else if (activeTool == EditorTool::Light && selectedLightEntity != U32_MAX &&
@@ -1806,7 +2024,7 @@ void Editor::HandleShortcuts()
 		DeletePointLight(selectedLightEntity);
 		EndEntityTransaction();
 	}
-	else if (activeTool == EditorTool::Entity && selectedEntityId != U32_MAX &&
+	else if (activeTool == EditorTool::Entity && (selectedEntityId != U32_MAX || !selectedEntityIds.Empty()) &&
 		(Input::OnButtonDown(ButtonCode::Delete) || Input::OnButtonDown(ButtonCode::Back)))
 	{
 		DeleteSelectedEntity();
@@ -1817,7 +2035,7 @@ void Editor::HandleViewportInput()
 {
 	hasHoveredTile = false;
 
-	if (!Input::ButtonDown(ButtonCode::LeftMouse))
+	if (!Input::ButtonDown(ButtonCode::LeftMouse) && !Input::ButtonDown(ButtonCode::RightMouse))
 	{
 		EndTileTransaction();
 	}
@@ -1832,8 +2050,15 @@ void Editor::HandleViewportInput()
 	if (draggingEntity && !Input::ButtonDown(ButtonCode::LeftMouse))
 	{
 		draggingEntity = false;
+		activeGizmoAxis = GizmoAxis::None;
+		gizmoInitialTransforms.Clear();
 		EndEntityTransaction();
 		entityPaletteDirty = true;
+	}
+
+	if (marqueeSelecting && !Input::ButtonDown(ButtonCode::LeftMouse))
+	{
+		FinalizeMarqueeSelection();
 	}
 
 	if (!cameraEntity.Valid() || !Registry::IsAlive(cameraEntity.Id())) { return; }
@@ -1991,8 +2216,6 @@ void Editor::HandleViewportInput()
 		return;
 	}
 
-	if (!Input::ButtonDown(ButtonCode::LeftMouse)) { return; }
-
 	const bool isCollisionLayer = (activeLayer == TileLayer::Collision);
 
 	auto HasValidVisualBrush = [&]() -> bool
@@ -2048,6 +2271,239 @@ void Editor::HandleViewportInput()
 			}
 		}
 	};
+
+	auto EraseAt = [&](I32 gx, I32 gy)
+	{
+		if (!Tilemap::GetTileAtGlobal(gx, gy, (U32)activeLayer, false).IsEmpty())
+		{
+			RecordTileCellBefore(gx, gy, (U32)activeLayer, !isCollisionLayer);
+			Tilemap::EraseTile(gx, gy, (U32)activeLayer);
+		}
+	};
+
+	// ---- Shape Tools: Rect, Line, Ellipse ----
+	if (activeTool == EditorTool::Rect || activeTool == EditorTool::Line || activeTool == EditorTool::Ellipse)
+	{
+		const bool leftDown = Input::ButtonDown(ButtonCode::LeftMouse);
+		const bool rightDown = Input::ButtonDown(ButtonCode::RightMouse);
+
+		if (Input::OnButtonDown(ButtonCode::LeftMouse))
+		{
+			tileShapeDragging = true;
+			tileShapeEraseMode = false;
+			tileShapeStart = { gridX, gridY };
+			tileShapeEnd = { gridX, gridY };
+		}
+		else if (Input::OnButtonDown(ButtonCode::RightMouse))
+		{
+			tileShapeDragging = true;
+			tileShapeEraseMode = true;
+			tileShapeStart = { gridX, gridY };
+			tileShapeEnd = { gridX, gridY };
+		}
+
+		if (tileShapeDragging)
+		{
+			tileShapeEnd = { gridX, gridY };
+			const bool stillHeld = tileShapeEraseMode ? rightDown : leftDown;
+			if (!stillHeld)
+			{
+				tileShapeDragging = false;
+				if (tileShapeEraseMode || HasValidVisualBrush())
+				{
+					Vector<Vector2Int> cells;
+					const bool hollow = tileShapeHollow || IsShiftDown();
+					if (activeTool == EditorTool::Rect)
+					{
+						CollectRectCells(tileShapeStart, tileShapeEnd, hollow, tileBrushSize, cells);
+					}
+					else if (activeTool == EditorTool::Line)
+					{
+						CollectLineCells(tileShapeStart, tileShapeEnd, tileBrushSize, IsShiftDown(), cells);
+					}
+					else
+					{
+						CollectEllipseCells(tileShapeStart, tileShapeEnd, hollow, tileBrushSize, cells);
+					}
+
+					const char* txLabel = tileShapeEraseMode
+						? ((activeTool == EditorTool::Rect) ? "Erase Rect" : ((activeTool == EditorTool::Line) ? "Erase Line" : "Carve Ellipse"))
+						: ((activeTool == EditorTool::Rect) ? "Paint Rect" : ((activeTool == EditorTool::Line) ? "Paint Line" : "Paint Ellipse"));
+
+					BeginTileTransaction(txLabel);
+					for (const Vector2Int& c : cells)
+					{
+						if (tileShapeEraseMode) { EraseAt(c.x, c.y); }
+						else { PaintAt(c.x, c.y); }
+					}
+					if (!isCollisionLayer)
+					{
+						for (const Vector2Int& c : cells)
+						{
+							Tilemap::RefreshAutotileRegion(c.x, c.y, (U32)activeLayer, 1);
+						}
+					}
+					EndTileTransaction();
+				}
+			}
+		}
+		return;
+	}
+
+	// ---- Stamp Tool: Right-Drag (or Shift+Left-Drag) to Copy, Left-Click to Paste ----
+	if (activeTool == EditorTool::Stamp)
+	{
+		if (Input::OnButtonDown(ButtonCode::RightMouse) || (Input::OnButtonDown(ButtonCode::LeftMouse) && IsShiftDown()))
+		{
+			stampCapturing = true;
+			stampCaptureStart = { gridX, gridY };
+			stampCaptureEnd = { gridX, gridY };
+		}
+
+		if (stampCapturing)
+		{
+			stampCaptureEnd = { gridX, gridY };
+			if (!Input::ButtonDown(ButtonCode::RightMouse) && !Input::ButtonDown(ButtonCode::LeftMouse))
+			{
+				stampCapturing = false;
+				const I32 minX = Math::Min(stampCaptureStart.x, stampCaptureEnd.x);
+				const I32 maxX = Math::Max(stampCaptureStart.x, stampCaptureEnd.x);
+				const I32 minY = Math::Min(stampCaptureStart.y, stampCaptureEnd.y);
+				const I32 maxY = Math::Max(stampCaptureStart.y, stampCaptureEnd.y);
+				stampWidth = Math::Clamp(maxX - minX + 1, 1, 64);
+				stampHeight = Math::Clamp(maxY - minY + 1, 1, 64);
+				stampTiles.Clear();
+				stampTiles.Reserve(static_cast<U64>(stampWidth) * static_cast<U64>(stampHeight));
+				for (I32 dy = 0; dy < stampHeight; ++dy)
+				{
+					for (I32 dx = 0; dx < stampWidth; ++dx)
+					{
+						stampTiles.Push(Tilemap::GetTileAtGlobal(minX + dx, minY + dy, (U32)activeLayer, false));
+					}
+				}
+				SetStatusToast(String(FORMAT, "Copied ", stampWidth, "x", stampHeight, " tile stamp (Left-Click to place)."), false, 3.5);
+			}
+			return;
+		}
+
+		if (Input::OnButtonDown(ButtonCode::LeftMouse) && stampWidth > 0 && stampHeight > 0 && !stampTiles.Empty())
+		{
+			const bool overwriteEmpty = IsCtrlDown();
+			const I32 baseX = gridX - stampWidth / 2;
+			const I32 baseY = gridY - stampHeight / 2;
+
+			BeginTileTransaction("Place Tile Stamp");
+			for (I32 dy = 0; dy < stampHeight; ++dy)
+			{
+				for (I32 dx = 0; dx < stampWidth; ++dx)
+				{
+					const Tile& src = stampTiles[static_cast<U64>(dy * stampWidth + dx)];
+					if (src.IsEmpty() && !overwriteEmpty) { continue; }
+					const I32 tx = baseX + dx;
+					const I32 ty = baseY + dy;
+					RecordTileCellBefore(tx, ty, (U32)activeLayer, !isCollisionLayer);
+					if (src.IsEmpty())
+					{
+						Tilemap::EraseTile(tx, ty, (U32)activeLayer);
+					}
+					else if (!isCollisionLayer && src.HasTerrain())
+					{
+						Tilemap::PaintTerrain(tx, ty, (U32)activeLayer, src.data, src.terrainId);
+					}
+					else
+					{
+						Tilemap::SetTile(tx, ty, (U32)activeLayer, src);
+					}
+				}
+			}
+			if (!isCollisionLayer)
+			{
+				for (I32 dy = 0; dy < stampHeight; ++dy)
+				{
+					for (I32 dx = 0; dx < stampWidth; ++dx)
+					{
+						Tilemap::RefreshAutotileRegion(baseX + dx, baseY + dy, (U32)activeLayer, 1);
+					}
+				}
+			}
+			EndTileTransaction();
+		}
+		return;
+	}
+
+	// ---- Right-Click Erasing for Fill, Brush, Eraser, and Picker ----
+	if (Input::ButtonDown(ButtonCode::RightMouse))
+	{
+		if (activeTool == EditorTool::Fill)
+		{
+			if (Input::OnButtonDown(ButtonCode::RightMouse))
+			{
+				const Tile targetTile = Tilemap::GetTileAtGlobal(gridX, gridY, (U32)activeLayer, false);
+				if (targetTile.IsEmpty()) { return; }
+
+				auto MatchesTarget = [&](const Tile& t) -> bool
+				{
+					if (targetTile.HasTerrain())
+					{
+						return t.data == targetTile.data && t.terrainId == targetTile.terrainId;
+					}
+					return t == targetTile;
+				};
+
+				BeginTileTransaction("Flood Erase");
+
+				Vector<Vector2Int> queue;
+				Vector<Vector2Int> erased;
+				queue.Push({ gridX, gridY });
+
+				U32 iterations = 0;
+				constexpr U32 MaxFillLimit = 4096;
+
+				while (!queue.Empty() && iterations < MaxFillLimit)
+				{
+					Vector2Int curr = queue.Back();
+					queue.Pop();
+
+					const Tile& currentTile = Tilemap::GetTileAtGlobal(curr.x, curr.y, (U32)activeLayer, false);
+					if (!currentTile.IsEmpty() && MatchesTarget(currentTile))
+					{
+						EraseAt(curr.x, curr.y);
+						erased.Push(curr);
+
+						queue.Push({ curr.x + 1, curr.y });
+						queue.Push({ curr.x - 1, curr.y });
+						queue.Push({ curr.x, curr.y + 1 });
+						queue.Push({ curr.x, curr.y - 1 });
+						++iterations;
+					}
+				}
+
+				if (!isCollisionLayer)
+				{
+					for (const Vector2Int& cell : erased)
+					{
+						Tilemap::RefreshAutotileRegion(cell.x, cell.y, (U32)activeLayer, 1);
+					}
+				}
+				EndTileTransaction();
+			}
+			return;
+		}
+
+		if (Input::OnButtonDown(ButtonCode::RightMouse))
+		{
+			BeginTileTransaction("Erase Tiles");
+		}
+		Vector<Vector2Int> cells;
+		CollectBrushCells({ gridX, gridY }, tileBrushSize, cells);
+		for (const Vector2Int& c : cells)
+		{
+			EraseAt(c.x, c.y);
+		}
+		return;
+	}
+
+	if (!Input::ButtonDown(ButtonCode::LeftMouse)) { return; }
 
 	if (Input::OnButtonDown(ButtonCode::LeftMouse))
 	{
@@ -2161,12 +2617,116 @@ void Editor::HandleViewportInput()
 
 	if (activeTool == EditorTool::Brush && HasValidVisualBrush())
 	{
-		PaintAt(gridX, gridY);
+		Vector<Vector2Int> cells;
+		CollectBrushCells({ gridX, gridY }, tileBrushSize, cells);
+		for (const Vector2Int& c : cells)
+		{
+			PaintAt(c.x, c.y);
+		}
 	}
 	else if (activeTool == EditorTool::Eraser)
 	{
-		RecordTileCellBefore(gridX, gridY, (U32)activeLayer, !isCollisionLayer);
-		Tilemap::EraseTile(gridX, gridY, (U32)activeLayer);
+		Vector<Vector2Int> cells;
+		CollectBrushCells({ gridX, gridY }, tileBrushSize, cells);
+		for (const Vector2Int& c : cells)
+		{
+			EraseAt(c.x, c.y);
+		}
+	}
+}
+
+void Editor::SubmitEditorTileToolPreview()
+{
+	if (SceneManager::CurrentState() != EngineState::Editor || isPreviewViewport) { return; }
+	if (activeTool == EditorTool::Entity || activeTool == EditorTool::Light) { return; }
+	if (!hasHoveredTile && !tileShapeDragging && !stampCapturing) { return; }
+
+	const F32 unitPx = Tilemap::UnitSize();
+	const U32 whiteSlot = Resources::GetDefaultWhiteBindlessIndex();
+
+	auto DrawCell = [&](I32 gx, I32 gy, const Vector4& color, U32 zIndex)
+	{
+		const Vector2 center{ (static_cast<F32>(gx) + 0.5f) * unitPx, (static_cast<F32>(gy) + 0.5f) * unitPx };
+		Matrix4 model = Matrix4::Translate(Matrix4(1.0f), Vector3(center, 0.0f));
+		model = Matrix4::Scale(model, Vector3(unitPx, unitPx, 1.0f));
+
+		SpriteData data{};
+		data.model = model;
+		data.color = color;
+		data.uvRect = { 0.0f, 0.0f, 1.0f, 1.0f };
+		data.textureIndex = whiteSlot;
+		data.normalTextureIndex = Renderer::InvalidBindlessIndex;
+		data.zIndex = zIndex;
+		data.castShadow = 0;
+		Renderer::SubmitSprite(data);
+	};
+
+	if (activeTool == EditorTool::Stamp)
+	{
+		if (stampCapturing)
+		{
+			Vector<Vector2Int> cells;
+			CollectRectCells(stampCaptureStart, stampCaptureEnd, false, 1, cells);
+			for (const Vector2Int& c : cells)
+			{
+				DrawCell(c.x, c.y, { 0.98f, 0.80f, 0.24f, 0.28f }, 9090);
+			}
+			return;
+		}
+		if (hasHoveredTile && stampWidth > 0 && stampHeight > 0 && !stampTiles.Empty())
+		{
+			const I32 baseX = hoveredTileCoord.x - stampWidth / 2;
+			const I32 baseY = hoveredTileCoord.y - stampHeight / 2;
+			for (I32 dy = 0; dy < stampHeight; ++dy)
+			{
+				for (I32 dx = 0; dx < stampWidth; ++dx)
+				{
+					const bool nonEmpty = !stampTiles[static_cast<U64>(dy * stampWidth + dx)].IsEmpty();
+					DrawCell(baseX + dx, baseY + dy, nonEmpty ? Vector4(0.24f, 0.86f, 0.96f, 0.36f) : Vector4(0.24f, 0.86f, 0.96f, 0.10f), 9090);
+				}
+			}
+			return;
+		}
+	}
+
+	if (tileShapeDragging && (activeTool == EditorTool::Rect || activeTool == EditorTool::Line || activeTool == EditorTool::Ellipse))
+	{
+		Vector<Vector2Int> cells;
+		const bool hollow = tileShapeHollow || IsShiftDown();
+		if (activeTool == EditorTool::Rect)         { CollectRectCells(tileShapeStart, tileShapeEnd, hollow, tileBrushSize, cells); }
+		else if (activeTool == EditorTool::Line)    { CollectLineCells(tileShapeStart, tileShapeEnd, tileBrushSize, IsShiftDown(), cells); }
+		else                                        { CollectEllipseCells(tileShapeStart, tileShapeEnd, hollow, tileBrushSize, cells); }
+
+		const Vector4 previewCol = tileShapeEraseMode
+			? Vector4(0.95f, 0.30f, 0.30f, 0.34f)
+			: Vector4(0.26f, 0.78f, 0.98f, 0.34f);
+		for (const Vector2Int& c : cells)
+		{
+			DrawCell(c.x, c.y, previewCol, 9090);
+		}
+		return;
+	}
+
+	if (hasHoveredTile)
+	{
+		const bool rightErase = Input::ButtonDown(ButtonCode::RightMouse);
+		if (activeTool == EditorTool::Brush || activeTool == EditorTool::Eraser || activeTool == EditorTool::Line || (rightErase && activeTool == EditorTool::Select))
+		{
+			Vector<Vector2Int> cells;
+			CollectBrushCells(hoveredTileCoord, tileBrushSize, cells);
+			const Vector4 col = (activeTool == EditorTool::Eraser || rightErase)
+				? Vector4(0.95f, 0.30f, 0.30f, 0.28f)
+				: Vector4(0.32f, 0.82f, 1.0f, 0.26f);
+			for (const Vector2Int& c : cells)
+			{
+				DrawCell(c.x, c.y, col, 9090);
+			}
+		}
+		else
+		{
+			const Vector4 col = rightErase ? Vector4(0.95f, 0.30f, 0.30f, 0.28f) : Vector4(0.32f, 0.82f, 1.0f, 0.24f);
+			DrawCell(hoveredTileCoord.x, hoveredTileCoord.y, col, 9090);
+		}
 	}
 }
 
@@ -2458,13 +3018,13 @@ void Editor::Play()
 
 	SceneManager::ClearPlayOverridePaths();
 
-	selectedEntityId = U32_MAX;
+	ClearEntitySelection();
 	if (prevSelectedIndex != U64_MAX)
 	{
 		Vector<U32> postPlayEnts = GetWorldSceneEntities();
 		if (prevSelectedIndex < postPlayEnts.Size())
 		{
-			selectedEntityId = postPlayEnts[prevSelectedIndex];
+			SelectSingleEntity(postPlayEnts[prevSelectedIndex]);
 		}
 	}
 	selectedLightEntity = U32_MAX;
@@ -2759,8 +3319,7 @@ void Editor::LoadLevel(const String& levelName)
 	selectedLightEntity = U32_MAX;
 	draggingLight = false;
 	lightPaletteDirty = true;
-	selectedEntityId = U32_MAX;
-	draggingEntity = false;
+	ClearEntitySelection();
 	showAddComponentMenu = false;
 	entityPaletteDirty = true;
 	hierarchyWindowDirty = true;
@@ -2812,8 +3371,7 @@ void Editor::OpenScene(StringView virtualScenePath)
 	selectedLightEntity = U32_MAX;
 	draggingLight = false;
 	lightPaletteDirty = true;
-	selectedEntityId = U32_MAX;
-	draggingEntity = false;
+	ClearEntitySelection();
 	showAddComponentMenu = false;
 	entityPaletteDirty = true;
 	hierarchyWindowDirty = true;
@@ -2839,8 +3397,7 @@ void Editor::CreateAndOpenNewScene(const String& sceneName, const String& sceneT
 	selectedLightEntity = U32_MAX;
 	draggingLight = false;
 	lightPaletteDirty = true;
-	selectedEntityId = U32_MAX;
-	draggingEntity = false;
+	ClearEntitySelection();
 	showAddComponentMenu = false;
 	entityPaletteDirty = true;
 	hierarchyWindowDirty = true;

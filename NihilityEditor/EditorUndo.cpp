@@ -42,6 +42,8 @@ namespace
 		Vector<U8> afterEntityState;
 		U32 beforeSelectedEntity = U32_MAX;
 		U32 afterSelectedEntity = U32_MAX;
+		Vector<U32> beforeSelectedEntities;
+		Vector<U32> afterSelectedEntities;
 		U32 beforeSelectedLight = U32_MAX;
 		U32 afterSelectedLight = U32_MAX;
 	};
@@ -61,6 +63,7 @@ namespace
 	String gEntityTxCoalesceKey;
 	Vector<U8> gEntityTxBeforeBytes;
 	U32 gEntityTxBeforeSelEntity = U32_MAX;
+	Vector<U32> gEntityTxBeforeSelEntities;
 	U32 gEntityTxBeforeSelLight = U32_MAX;
 
 	inline U64 PackTileKey(I32 x, I32 y, U32 layer) noexcept
@@ -198,6 +201,7 @@ void Editor::BeginEntityTransaction(StringView description, StringView coalesceK
 	gEntityTxDesc = String(description);
 	gEntityTxCoalesceKey = String(coalesceKey);
 	gEntityTxBeforeSelEntity = selectedEntityId;
+	gEntityTxBeforeSelEntities = selectedEntityIds;
 	gEntityTxBeforeSelLight = selectedLightEntity;
 	gEntityTxBeforeBytes.Clear();
 	Registry::SaveStateToMemory(gEntityTxBeforeBytes);
@@ -229,6 +233,7 @@ void Editor::EndEntityTransaction()
 		{
 			top.afterEntityState = Move(afterBytes);
 			top.afterSelectedEntity = selectedEntityId;
+			top.afterSelectedEntities = selectedEntityIds;
 			top.afterSelectedLight = selectedLightEntity;
 			top.timestamp = now;
 			gRedoStack.Clear();
@@ -247,6 +252,8 @@ void Editor::EndEntityTransaction()
 	entry.afterEntityState = Move(afterBytes);
 	entry.beforeSelectedEntity = gEntityTxBeforeSelEntity;
 	entry.afterSelectedEntity = selectedEntityId;
+	entry.beforeSelectedEntities = Move(gEntityTxBeforeSelEntities);
+	entry.afterSelectedEntities = selectedEntityIds;
 	entry.beforeSelectedLight = gEntityTxBeforeSelLight;
 	entry.afterSelectedLight = selectedLightEntity;
 
@@ -283,14 +290,20 @@ void Editor::Undo()
 		Hashmap<U32, U32> idRemap;
 		Registry::LoadStateFromMemory(entry.beforeEntityState.Data(), entry.beforeEntityState.Size(), &idRemap);
 
+		ClearEntitySelection();
+		for (U32 oldId : entry.beforeSelectedEntities)
+		{
+			if (const U32* mapped = idRemap.Get(oldId))
+			{
+				AddEntityToSelection(*mapped);
+			}
+		}
 		if (entry.beforeSelectedEntity != U32_MAX)
 		{
-			const U32* mapped = idRemap.Get(entry.beforeSelectedEntity);
-			selectedEntityId = mapped ? *mapped : U32_MAX;
-		}
-		else
-		{
-			selectedEntityId = U32_MAX;
+			if (const U32* mapped = idRemap.Get(entry.beforeSelectedEntity))
+			{
+				AddEntityToSelection(*mapped);
+			}
 		}
 
 		if (entry.beforeSelectedLight != U32_MAX)
@@ -337,14 +350,20 @@ void Editor::Redo()
 		Hashmap<U32, U32> idRemap;
 		Registry::LoadStateFromMemory(entry.afterEntityState.Data(), entry.afterEntityState.Size(), &idRemap);
 
+		ClearEntitySelection();
+		for (U32 oldId : entry.afterSelectedEntities)
+		{
+			if (const U32* mapped = idRemap.Get(oldId))
+			{
+				AddEntityToSelection(*mapped);
+			}
+		}
 		if (entry.afterSelectedEntity != U32_MAX)
 		{
-			const U32* mapped = idRemap.Get(entry.afterSelectedEntity);
-			selectedEntityId = mapped ? *mapped : U32_MAX;
-		}
-		else
-		{
-			selectedEntityId = U32_MAX;
+			if (const U32* mapped = idRemap.Get(entry.afterSelectedEntity))
+			{
+				AddEntityToSelection(*mapped);
+			}
 		}
 
 		if (entry.afterSelectedLight != U32_MAX)

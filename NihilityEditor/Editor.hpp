@@ -15,6 +15,10 @@ enum class EditorTool : U8
 	Brush = 0,
 	Eraser,
 	Fill,
+	Rect,
+	Line,
+	Ellipse,
+	Stamp,
 	Select,
 	Light,
 	Entity,
@@ -175,7 +179,17 @@ private:
 	static void DuplicateSelectedEntity();
 	static Vector<U32> GetWorldSceneEntities();
 
+	static void ClearEntitySelection();
+	static void SelectSingleEntity(U32 id);
+	static void ToggleEntitySelection(U32 id);
+	static void AddEntityToSelection(U32 id);
+	static bool IsEntitySelected(U32 id);
+	static void PruneDeadSelection();
+	static Vector2 GetSelectionPivot();
+	static void FinalizeMarqueeSelection();
+
 	static void SubmitEditorLightGizmos();
+	static void SubmitEditorTileToolPreview();
 	static Entity SpawnPointLightAt(const Vector2& worldPos);
 	static void DeletePointLight(U32 entityId);
 
@@ -223,6 +237,8 @@ private:
 	static ScrollAreaEntities leftProjectScroll;
 	static Entity toolButtons[(U32)EditorTool::Count];
 	static Entity layerButtons[(U32)TileLayer::Count];
+	static Entity brushSizeLabel;
+	static Entity hollowShapeCheckbox;
 	static Entity showGridCheckbox;
 	static Entity showCollisionCheckbox;
 
@@ -371,6 +387,20 @@ private:
 	static Vector2Int hoveredTileCoord;
 	static bool hasHoveredTile;
 
+	// Advanced tilemap tool state
+	static I32 tileBrushSize;
+	static bool tileShapeHollow;
+	static bool tileShapeDragging;
+	static bool tileShapeEraseMode;
+	static Vector2Int tileShapeStart;
+	static Vector2Int tileShapeEnd;
+	static bool stampCapturing;
+	static Vector2Int stampCaptureStart;
+	static Vector2Int stampCaptureEnd;
+	static I32 stampWidth;
+	static I32 stampHeight;
+	static Vector<Tile> stampTiles;
+
 	static Tileset editingTileset;
 	static String editingTilesetOriginalKey;
 	static U16 editingSelectedTile;
@@ -409,10 +439,38 @@ private:
 	static F32 defaultLightRadius;
 	static F32 defaultLightIntensity;
 
+	enum class GizmoMode : U8
+	{
+		Move   = 0,
+		Rotate = 1,
+		Scale  = 2
+	};
+
+	enum class GizmoAxis : U8
+	{
+		None       = 0,
+		X          = 1,
+		Y          = 2,
+		XY         = 3,
+		RotateRing = 4
+	};
+
 	static AssetId activePrefabId;
 	static U32 selectedEntityId;
+	static Vector<U32> selectedEntityIds;
 	static bool draggingEntity;
 	static Vector2 entityDragOffset;
+	static GizmoMode gizmoMode;
+	static GizmoAxis activeGizmoAxis;
+	static GizmoAxis hoveredGizmoAxis;
+	static Vector2 gizmoDragStartMouse;
+	static Vector2 gizmoDragStartPivot;
+	static F32 gizmoDragStartAngle;
+	static Vector<std::pair<U32, Transform2D>> gizmoInitialTransforms;
+	static bool marqueeSelecting;
+	static Vector2 marqueeStartWorld;
+	static Vector2 marqueeEndWorld;
+	static bool marqueeAdditive;
 	static bool entityPaletteDirty;
 	static bool showAddComponentMenu;
 	static F32 savedEntityPaletteScrollY;

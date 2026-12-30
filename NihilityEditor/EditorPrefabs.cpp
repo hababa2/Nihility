@@ -699,27 +699,147 @@ Vector<U32> Editor::GetWorldSceneEntities()
 	return world;
 }
 
+void Editor::ClearEntitySelection()
+{
+	selectedEntityId = U32_MAX;
+	selectedEntityIds.Clear();
+	draggingEntity = false;
+	activeGizmoAxis = GizmoAxis::None;
+	hoveredGizmoAxis = GizmoAxis::None;
+	gizmoInitialTransforms.Clear();
+	marqueeSelecting = false;
+}
+
+void Editor::SelectSingleEntity(U32 id)
+{
+	selectedEntityIds.Clear();
+	if (id != U32_MAX && Registry::IsAlive(id))
+	{
+		selectedEntityId = id;
+		selectedEntityIds.Push(id);
+	}
+	else
+	{
+		selectedEntityId = U32_MAX;
+	}
+}
+
+void Editor::ToggleEntitySelection(U32 id)
+{
+	if (id == U32_MAX || !Registry::IsAlive(id)) { return; }
+	const U64 idx = selectedEntityIds.Find(id);
+	if (idx != U64_MAX)
+	{
+		selectedEntityIds.Remove(idx);
+		selectedEntityId = selectedEntityIds.Empty() ? U32_MAX : selectedEntityIds.Back();
+	}
+	else
+	{
+		selectedEntityIds.Push(id);
+		selectedEntityId = id;
+	}
+}
+
+void Editor::AddEntityToSelection(U32 id)
+{
+	if (id == U32_MAX || !Registry::IsAlive(id)) { return; }
+	if (selectedEntityIds.Find(id) == U64_MAX)
+	{
+		selectedEntityIds.Push(id);
+	}
+	selectedEntityId = id;
+}
+
+bool Editor::IsEntitySelected(U32 id)
+{
+	if (id == U32_MAX) { return false; }
+	return (selectedEntityIds.Find(id) != U64_MAX) || (selectedEntityId == id);
+}
+
+void Editor::PruneDeadSelection()
+{
+	if (selectedEntityIds.Empty() && selectedEntityId != U32_MAX && Registry::IsAlive(selectedEntityId))
+	{
+		selectedEntityIds.Push(selectedEntityId);
+	}
+	selectedEntityIds.RemoveAll([](U32 id) { return !Registry::IsAlive(id); });
+	if (selectedEntityId != U32_MAX && (!Registry::IsAlive(selectedEntityId) || selectedEntityIds.Find(selectedEntityId) == U64_MAX))
+	{
+		selectedEntityId = selectedEntityIds.Empty() ? U32_MAX : selectedEntityIds.Back();
+	}
+}
+
+Vector2 Editor::GetSelectionPivot()
+{
+	PruneDeadSelection();
+	if (selectedEntityIds.Empty()) { return { 0.0f, 0.0f }; }
+	Vector2 sum{ 0.0f, 0.0f };
+	for (U32 id : selectedEntityIds)
+	{
+		sum += Registry::GetWorldTransform(id).position;
+	}
+	return sum / static_cast<F32>(selectedEntityIds.Size());
+}
+
+void Editor::FinalizeMarqueeSelection()
+{
+	marqueeSelecting = false;
+	const Vector2 minPt{ Math::Min(marqueeStartWorld.x, marqueeEndWorld.x), Math::Min(marqueeStartWorld.y, marqueeEndWorld.y) };
+	const Vector2 maxPt{ Math::Max(marqueeStartWorld.x, marqueeEndWorld.x), Math::Max(marqueeStartWorld.y, marqueeEndWorld.y) };
+	if ((maxPt.x - minPt.x) < 2.0f && (maxPt.y - minPt.y) < 2.0f)
+	{
+		return;
+	}
+
+	if (!marqueeAdditive)
+	{
+		selectedEntityIds.Clear();
+		selectedEntityId = U32_MAX;
+	}
+
+	Vector<U32> entities = GetWorldSceneEntities();
+	for (U32 id : entities)
+	{
+		const Transform2D t = Registry::GetWorldTransform(id);
+		const Vector2 half = GetEntityVisualHalfExtents(id);
+		if ((t.position.x + half.x) >= minPt.x && (t.position.x - half.x) <= maxPt.x &&
+			(t.position.y + half.y) >= minPt.y && (t.position.y - half.y) <= maxPt.y)
+		{
+			AddEntityToSelection(id);
+		}
+	}
+
+	showAddComponentMenu = false;
+	entityPaletteDirty = true;
+	hierarchyWindowDirty = true;
+}
+
 void Editor::DeleteSelectedEntity()
 {
-	if (selectedEntityId == U32_MAX || !Registry::IsAlive(selectedEntityId)) { return; }
+	PruneDeadSelection();
+	if (selectedEntityIds.Empty()) { return; }
 
-	BeginEntityTransaction("Delete Entity");
-	U32 idToDelete = selectedEntityId;
-	Entity e = Registry::GetEntity(idToDelete);
-	if (e.Valid())
+	const bool multi = selectedEntityIds.Size() > 1;
+	BeginEntityTransaction(multi ? "Delete Entities" : "Delete Entity");
+	Vector<U32> toDelete = selectedEntityIds;
+	for (U32 idToDelete : toDelete)
 	{
-		Registry::DestroyEntity(e);
+		if (!Registry::IsAlive(idToDelete)) { continue; }
+		Entity e = Registry::GetEntity(idToDelete);
+		if (e.Valid())
+		{
+			Registry::DestroyEntity(e);
+		}
+
+		if (selectedLightEntity == idToDelete)
+		{
+			selectedLightEntity = U32_MAX;
+			draggingLight = false;
+			lightPaletteDirty = true;
+		}
 	}
 
-	if (selectedLightEntity == idToDelete)
-	{
-		selectedLightEntity = U32_MAX;
-		draggingLight = false;
-		lightPaletteDirty = true;
-	}
-
-	selectedEntityId = U32_MAX;
-	draggingEntity = false;
+	ClearEntitySelection();
 	showAddComponentMenu = false;
 	entityPaletteDirty = true;
 	hierarchyWindowDirty = true;
@@ -728,23 +848,89 @@ void Editor::DeleteSelectedEntity()
 
 void Editor::DuplicateSelectedEntity()
 {
-	if (selectedEntityId == U32_MAX || !Registry::IsAlive(selectedEntityId)) { return; }
+	PruneDeadSelection();
+	if (selectedEntityIds.Empty()) { return; }
 
-	BeginEntityTransaction("Duplicate Entity");
-	Entity dup = PrefabManager::DuplicateEntity(selectedEntityId, { Tilemap::UnitSize(), 0.0f });
-	if (dup.Valid())
+	const bool multi = selectedEntityIds.Size() > 1;
+	BeginEntityTransaction(multi ? "Duplicate Entities" : "Duplicate Entity");
+	Vector<U32> origIds = selectedEntityIds;
+	Vector<U32> newIds;
+	newIds.Reserve(origIds.Size());
+
+	for (U32 id : origIds)
 	{
-		selectedEntityId = dup.Id();
+		if (!Registry::IsAlive(id)) { continue; }
+		Entity dup = PrefabManager::DuplicateEntity(id, { Tilemap::UnitSize(), 0.0f });
+		if (dup.Valid())
+		{
+			newIds.Push(dup.Id());
+		}
+	}
+
+	if (!newIds.Empty())
+	{
+		selectedEntityIds = Move(newIds);
+		selectedEntityId = selectedEntityIds.Back();
 		entityPaletteDirty = true;
 		hierarchyWindowDirty = true;
 		lightPaletteDirty = true;
-		SetStatusToast("Duplicated '" + GetEntityDisplayName(dup.Id()) + "'.", false, 3.0);
+		if (selectedEntityIds.Size() > 1)
+		{
+			SetStatusToast(String(FORMAT, "Duplicated ", selectedEntityIds.Size(), " entities."), false, 3.0);
+		}
+		else
+		{
+			SetStatusToast("Duplicated '" + GetEntityDisplayName(selectedEntityId) + "'.", false, 3.0);
+		}
 	}
 	EndEntityTransaction();
 }
 
 void Editor::HandleEntityViewportInput(const Vector2& worldMouse, F32 camZoom)
 {
+	PruneDeadSelection();
+
+	auto IsCtrlHeld = []() -> bool {
+		return Input::ButtonDown(ButtonCode::Ctrl) || Input::ButtonDown(ButtonCode::LCtrl) || Input::ButtonDown(ButtonCode::RCtrl);
+	};
+
+	auto SnapshotSelectionTransforms = [&]()
+	{
+		gizmoInitialTransforms.Clear();
+		gizmoInitialTransforms.Reserve(selectedEntityIds.Size());
+		for (U32 id : selectedEntityIds)
+		{
+			if (Registry::IsAlive(id))
+			{
+				Transform2D w = Registry::GetWorldTransform(id);
+				w.scale = Registry::GetTransform(id).scale;
+				gizmoInitialTransforms.Push({ id, w });
+			}
+		}
+	};
+
+	auto HitTestGizmo = [&](const Vector2& pt, const Vector2& pivot) -> GizmoAxis
+	{
+		const F32 armLen = 46.0f / Math::Max(0.15f, camZoom);
+		const F32 tol = 9.0f / Math::Max(0.15f, camZoom);
+		const F32 centerHalf = 8.0f / Math::Max(0.15f, camZoom);
+		const F32 ringR = 42.0f / Math::Max(0.15f, camZoom);
+		const Vector2 d = pt - pivot;
+
+		if (gizmoMode == GizmoMode::Move || gizmoMode == GizmoMode::Scale)
+		{
+			if (std::abs(d.x) <= centerHalf && std::abs(d.y) <= centerHalf) { return GizmoAxis::XY; }
+			if (d.x >= 0.0f && d.x <= (armLen + tol) && std::abs(d.y) <= tol) { return GizmoAxis::X; }
+			if (d.y >= 0.0f && d.y <= (armLen + tol) && std::abs(d.x) <= tol) { return GizmoAxis::Y; }
+		}
+		else if (gizmoMode == GizmoMode::Rotate)
+		{
+			const F32 dist = Math::Length(d);
+			if (std::abs(dist - ringR) <= tol) { return GizmoAxis::RotateRing; }
+		}
+		return GizmoAxis::None;
+	};
+
 	auto PickEntityAt = [&](const Vector2& pt) -> U32
 	{
 		Vector<U32> entities = GetWorldSceneEntities();
@@ -779,12 +965,16 @@ void Editor::HandleEntityViewportInput(const Vector2& worldMouse, F32 camZoom)
 		return bestId;
 	};
 
+	const bool hasSelection = !selectedEntityIds.Empty();
+	const Vector2 pivot = hasSelection ? GetSelectionPivot() : Vector2{ 0.0f, 0.0f };
+	hoveredGizmoAxis = (hasSelection && !draggingEntity && !marqueeSelecting) ? HitTestGizmo(worldMouse, pivot) : GizmoAxis::None;
+
 	if (Input::OnButtonDown(ButtonCode::RightMouse))
 	{
 		U32 hitId = PickEntityAt(worldMouse);
 		if (hitId != U32_MAX)
 		{
-			selectedEntityId = hitId;
+			if (!IsEntitySelected(hitId)) { SelectSingleEntity(hitId); }
 			DeleteSelectedEntity();
 		}
 		else if (activePrefabId != InvalidAssetId)
@@ -798,20 +988,67 @@ void Editor::HandleEntityViewportInput(const Vector2& worldMouse, F32 camZoom)
 	if (Input::OnButtonDown(ButtonCode::LeftMouse))
 	{
 		UI::ClearFocus();
+		const bool ctrl = IsCtrlHeld();
+		const bool shift = IsShiftHeld();
+
+		if (hasSelection && hoveredGizmoAxis != GizmoAxis::None && !ctrl)
+		{
+			activeGizmoAxis = hoveredGizmoAxis;
+			gizmoDragStartMouse = worldMouse;
+			gizmoDragStartPivot = pivot;
+			gizmoDragStartAngle = std::atan2(worldMouse.y - pivot.y, worldMouse.x - pivot.x);
+			SnapshotSelectionTransforms();
+			const char* txName = (gizmoMode == GizmoMode::Rotate) ? "Rotate Selection" : ((gizmoMode == GizmoMode::Scale) ? "Scale Selection" : "Move Selection");
+			BeginEntityTransaction(txName);
+			draggingEntity = true;
+			showAddComponentMenu = false;
+			return;
+		}
+
 		U32 hitId = PickEntityAt(worldMouse);
 		if (hitId != U32_MAX)
 		{
-			selectedEntityId = hitId;
+			if (ctrl)
+			{
+				ToggleEntitySelection(hitId);
+				showAddComponentMenu = false;
+				entityPaletteDirty = true;
+				hierarchyWindowDirty = true;
+				return;
+			}
+			if (shift)
+			{
+				AddEntityToSelection(hitId);
+				showAddComponentMenu = false;
+				entityPaletteDirty = true;
+				hierarchyWindowDirty = true;
+				return;
+			}
+
+			if (!IsEntitySelected(hitId))
+			{
+				SelectSingleEntity(hitId);
+			}
+			else
+			{
+				selectedEntityId = hitId;
+			}
+
+			activeGizmoAxis = GizmoAxis::XY;
+			gizmoDragStartMouse = worldMouse;
+			gizmoDragStartPivot = GetSelectionPivot();
 			entityDragOffset = Registry::GetWorldTransform(hitId).position - worldMouse;
-			BeginEntityTransaction("Move Entity");
+			SnapshotSelectionTransforms();
+			BeginEntityTransaction(selectedEntityIds.Size() > 1 ? "Move Entities" : "Move Entity");
 			draggingEntity = true;
 			showAddComponentMenu = false;
 			entityPaletteDirty = true;
+			hierarchyWindowDirty = true;
 		}
 		else if (activePrefabId != InvalidAssetId)
 		{
 			Vector2 spawnPos = worldMouse;
-			if (IsShiftHeld())
+			if (shift)
 			{
 				const F32 u = Tilemap::UnitSize();
 				spawnPos = (Math::FloorF(spawnPos / u) + Vector2(0.5f)) * u;
@@ -820,11 +1057,16 @@ void Editor::HandleEntityViewportInput(const Vector2& worldMouse, F32 camZoom)
 			Entity placed = PrefabManager::Instantiate(activePrefabId, spawnPos, 0.0f, true);
 			if (placed.Valid())
 			{
-				selectedEntityId = placed.Id();
+				SelectSingleEntity(placed.Id());
+				activeGizmoAxis = GizmoAxis::XY;
+				gizmoDragStartMouse = spawnPos;
+				gizmoDragStartPivot = spawnPos;
 				entityDragOffset = { 0.0f, 0.0f };
+				SnapshotSelectionTransforms();
 				draggingEntity = true;
 				showAddComponentMenu = false;
 				entityPaletteDirty = true;
+				hierarchyWindowDirty = true;
 				lightPaletteDirty = true;
 			}
 			else
@@ -834,46 +1076,136 @@ void Editor::HandleEntityViewportInput(const Vector2& worldMouse, F32 camZoom)
 		}
 		else
 		{
-			if (selectedEntityId != U32_MAX)
+			marqueeSelecting = true;
+			marqueeStartWorld = worldMouse;
+			marqueeEndWorld = worldMouse;
+			marqueeAdditive = (ctrl || shift);
+			if (!marqueeAdditive && !selectedEntityIds.Empty())
 			{
+				selectedEntityIds.Clear();
 				selectedEntityId = U32_MAX;
 				showAddComponentMenu = false;
 				entityPaletteDirty = true;
+				hierarchyWindowDirty = true;
 			}
 		}
 	}
 
-	if (draggingEntity && Input::ButtonDown(ButtonCode::LeftMouse) &&
-		selectedEntityId != U32_MAX && Registry::IsAlive(selectedEntityId))
+	if (marqueeSelecting && Input::ButtonDown(ButtonCode::LeftMouse))
 	{
-		Vector2 newPos = worldMouse + entityDragOffset;
-		if (IsShiftHeld())
-		{
-			const F32 u = Tilemap::UnitSize();
-			newPos = (Math::FloorF(newPos / u) + Vector2(0.5f)) * u;
-		}
-		Registry::SetWorldPosition(selectedEntityId, newPos);
-		const Vector2 localPos = Registry::GetTransform(selectedEntityId).position;
+		marqueeEndWorld = worldMouse;
+		return;
+	}
 
-		if (Registry::HasComponent<PlayerController>(selectedEntityId))
+	if (draggingEntity && Input::ButtonDown(ButtonCode::LeftMouse) && !gizmoInitialTransforms.Empty())
+	{
+		const F32 unitPx = Tilemap::UnitSize();
+		const bool snap = IsShiftHeld();
+
+		if (gizmoMode == GizmoMode::Rotate && activeGizmoAxis == GizmoAxis::RotateRing)
 		{
-			bool spawnOverridden = Registry::HasComponent<PrefabInstance>(selectedEntityId) &&
-				Registry::GetComponent<PrefabInstance>(selectedEntityId).IsFieldOverridden("PlayerController", "spawnPosition");
-			if (!spawnOverridden)
+			const F32 curAngle = std::atan2(worldMouse.y - gizmoDragStartPivot.y, worldMouse.x - gizmoDragStartPivot.x);
+			F32 deltaAngle = curAngle - gizmoDragStartAngle;
+			if (snap)
 			{
-				Registry::GetComponent<PlayerController>(selectedEntityId).spawnPosition = newPos;
+				constexpr F32 SnapStep = 15.0f * (3.14159265f / 180.0f);
+				deltaAngle = std::round(deltaAngle / SnapStep) * SnapStep;
+			}
+			const F32 cs = std::cos(deltaAngle);
+			const F32 sn = std::sin(deltaAngle);
+
+			for (const auto& pair : gizmoInitialTransforms)
+			{
+				const U32 id = pair.first;
+				if (!Registry::IsAlive(id)) { continue; }
+				const Transform2D& initT = pair.second;
+				const Vector2 rel = initT.position - gizmoDragStartPivot;
+				const Vector2 rotRel{ rel.x * cs - rel.y * sn, rel.x * sn + rel.y * cs };
+				Registry::SetWorldPosition(id, gizmoDragStartPivot + rotRel);
+				Registry::SetWorldRotation(id, initT.rotation + deltaAngle);
 			}
 		}
-
-		if (!UI::HasTextFocus())
+		else if (gizmoMode == GizmoMode::Scale && activeGizmoAxis != GizmoAxis::None)
 		{
-			if (entityPosXInput.Valid() && Registry::IsAlive(entityPosXInput.Id()))
+			const F32 armLen = Math::Max(1.0f, 46.0f / Math::Max(0.15f, camZoom));
+			const Vector2 d = worldMouse - gizmoDragStartMouse;
+			F32 sx = 1.0f;
+			F32 sy = 1.0f;
+			if (activeGizmoAxis == GizmoAxis::X)
 			{
-				UI::SetTextInputText(entityPosXInput, FmtFloat(localPos.x, 1));
+				sx = Math::Max(0.05f, 1.0f + d.x / armLen);
 			}
-			if (entityPosYInput.Valid() && Registry::IsAlive(entityPosYInput.Id()))
+			else if (activeGizmoAxis == GizmoAxis::Y)
 			{
-				UI::SetTextInputText(entityPosYInput, FmtFloat(localPos.y, 1));
+				sy = Math::Max(0.05f, 1.0f + d.y / armLen);
+			}
+			else
+			{
+				const F32 u = Math::Max(0.05f, 1.0f + (d.x - d.y) * 0.5f / armLen);
+				sx = u;
+				sy = u;
+			}
+			if (snap)
+			{
+				sx = Math::Max(0.25f, std::round(sx * 4.0f) * 0.25f);
+				sy = Math::Max(0.25f, std::round(sy * 4.0f) * 0.25f);
+			}
+			for (const auto& pair : gizmoInitialTransforms)
+			{
+				const U32 id = pair.first;
+				if (!Registry::IsAlive(id)) { continue; }
+				Registry::GetTransform(id).scale = { pair.second.scale.x * sx, pair.second.scale.y * sy };
+			}
+		}
+		else
+		{
+			Vector2 delta = worldMouse - gizmoDragStartMouse;
+			if (activeGizmoAxis == GizmoAxis::X) { delta.y = 0.0f; }
+			else if (activeGizmoAxis == GizmoAxis::Y) { delta.x = 0.0f; }
+
+			if (snap)
+			{
+				if (gizmoInitialTransforms.Size() == 1 && activeGizmoAxis == GizmoAxis::XY)
+				{
+					const Vector2 snapped = (Math::FloorF((gizmoInitialTransforms[0].second.position + delta) / unitPx) + Vector2(0.5f)) * unitPx;
+					delta = snapped - gizmoInitialTransforms[0].second.position;
+				}
+				else
+				{
+					delta.x = std::round(delta.x / unitPx) * unitPx;
+					delta.y = std::round(delta.y / unitPx) * unitPx;
+				}
+			}
+
+			for (const auto& pair : gizmoInitialTransforms)
+			{
+				const U32 id = pair.first;
+				if (!Registry::IsAlive(id)) { continue; }
+				const Vector2 newPos = pair.second.position + delta;
+				Registry::SetWorldPosition(id, newPos);
+
+				if (Registry::HasComponent<PlayerController>(id))
+				{
+					bool spawnOverridden = Registry::HasComponent<PrefabInstance>(id) &&
+						Registry::GetComponent<PrefabInstance>(id).IsFieldOverridden("PlayerController", "spawnPosition");
+					if (!spawnOverridden)
+					{
+						Registry::GetComponent<PlayerController>(id).spawnPosition = newPos;
+					}
+				}
+			}
+
+			if (selectedEntityId != U32_MAX && Registry::IsAlive(selectedEntityId) && !UI::HasTextFocus())
+			{
+				const Vector2 localPos = Registry::GetTransform(selectedEntityId).position;
+				if (entityPosXInput.Valid() && Registry::IsAlive(entityPosXInput.Id()))
+				{
+					UI::SetTextInputText(entityPosXInput, FmtFloat(localPos.x, 1));
+				}
+				if (entityPosYInput.Valid() && Registry::IsAlive(entityPosYInput.Id()))
+				{
+					UI::SetTextInputText(entityPosYInput, FmtFloat(localPos.y, 1));
+				}
 			}
 		}
 	}
@@ -1033,7 +1365,7 @@ void Editor::UpdateHierarchyDragDrop()
 				const Entity rowEnt = hierarchyRowEntities[i].second;
 				const bool isDropInto = (hierarchyDropMode == DropInto && entId == hierarchyDropTarget);
 				const bool isDragged = (entId == hierarchyDragEntity);
-				const bool isSel = (entId == selectedEntityId);
+				const bool isSel = IsEntitySelected(entId);
 
 				if (isDropInto)
 				{
@@ -1181,8 +1513,78 @@ void Editor::SubmitEditorEntityGizmos()
 		SubmitQuad({ center.x + halfExtents.x, center.y }, { thick, h }, 0.0f, color, zIndex);
 	};
 
+	auto SubmitLine = [&](const Vector2& a, const Vector2& b, F32 thick, const Vector4& color, U32 zIndex)
+	{
+		const Vector2 d = b - a;
+		const F32 len = Math::Length(d);
+		if (len <= 0.001f) { return; }
+		const F32 angle = std::atan2(d.y, d.x);
+		SubmitQuad((a + b) * 0.5f, { len + thick * 0.5f, thick }, angle, color, zIndex);
+	};
+
+	auto SubmitWireCircle = [&](const Vector2& center, F32 radius, U32 segs, F32 thick, const Vector4& color, U32 zIndex)
+	{
+		if (radius <= 0.25f) { return; }
+		constexpr F32 TwoPi = 6.28318530718f;
+		const F32 step = TwoPi / static_cast<F32>(segs);
+		Vector2 prev{ center.x + radius, center.y };
+		for (U32 s = 1; s <= segs; ++s)
+		{
+			const F32 a = step * static_cast<F32>(s);
+			const Vector2 next{ center.x + std::cos(a) * radius, center.y + std::sin(a) * radius };
+			SubmitLine(prev, next, thick, color, zIndex);
+			prev = next;
+		}
+	};
+
+	auto SubmitWireCapsule = [&](const Vector2& c, F32 r, F32 halfTotal, bool horizontal, F32 thick, const Vector4& color, U32 zIndex)
+	{
+		const F32 segHalf = Math::Max(0.0f, halfTotal - r);
+		if (segHalf <= 0.01f)
+		{
+			SubmitWireCircle(c, r, 24, thick, color, zIndex);
+			return;
+		}
+		constexpr U32 ArcSegs = 12;
+		constexpr F32 Pi = 3.14159265f;
+		if (horizontal)
+		{
+			const Vector2 pL{ c.x - segHalf, c.y };
+			const Vector2 pR{ c.x + segHalf, c.y };
+			SubmitLine({ pL.x, c.y - r }, { pR.x, c.y - r }, thick, color, zIndex);
+			SubmitLine({ pL.x, c.y + r }, { pR.x, c.y + r }, thick, color, zIndex);
+			for (U32 s = 0; s < ArcSegs; ++s)
+			{
+				const F32 a0 = (Pi * 0.5f) + (Pi * static_cast<F32>(s) / static_cast<F32>(ArcSegs));
+				const F32 a1 = (Pi * 0.5f) + (Pi * static_cast<F32>(s + 1) / static_cast<F32>(ArcSegs));
+				SubmitLine({ pL.x + std::cos(a0) * r, pL.y + std::sin(a0) * r }, { pL.x + std::cos(a1) * r, pL.y + std::sin(a1) * r }, thick, color, zIndex);
+				const F32 b0 = (-Pi * 0.5f) + (Pi * static_cast<F32>(s) / static_cast<F32>(ArcSegs));
+				const F32 b1 = (-Pi * 0.5f) + (Pi * static_cast<F32>(s + 1) / static_cast<F32>(ArcSegs));
+				SubmitLine({ pR.x + std::cos(b0) * r, pR.y + std::sin(b0) * r }, { pR.x + std::cos(b1) * r, pR.y + std::sin(b1) * r }, thick, color, zIndex);
+			}
+		}
+		else
+		{
+			const Vector2 pT{ c.x, c.y - segHalf };
+			const Vector2 pB{ c.x, c.y + segHalf };
+			SubmitLine({ c.x - r, pT.y }, { c.x - r, pB.y }, thick, color, zIndex);
+			SubmitLine({ c.x + r, pT.y }, { c.x + r, pB.y }, thick, color, zIndex);
+			for (U32 s = 0; s < ArcSegs; ++s)
+			{
+				const F32 a0 = Pi + (Pi * static_cast<F32>(s) / static_cast<F32>(ArcSegs));
+				const F32 a1 = Pi + (Pi * static_cast<F32>(s + 1) / static_cast<F32>(ArcSegs));
+				SubmitLine({ pT.x + std::cos(a0) * r, pT.y + std::sin(a0) * r }, { pT.x + std::cos(a1) * r, pT.y + std::sin(a1) * r }, thick, color, zIndex);
+				const F32 b0 = (Pi * static_cast<F32>(s) / static_cast<F32>(ArcSegs));
+				const F32 b1 = (Pi * static_cast<F32>(s + 1) / static_cast<F32>(ArcSegs));
+				SubmitLine({ pB.x + std::cos(b0) * r, pB.y + std::sin(b0) * r }, { pB.x + std::cos(b1) * r, pB.y + std::sin(b1) * r }, thick, color, zIndex);
+			}
+		}
+	};
+
+	PruneDeadSelection();
 	Vector<U32> gameEntities = GetWorldSceneEntities();
 	const F32 lineThick = 2.0f / camZoom;
+	const F32 unitPx = Tilemap::UnitSize();
 
 	for (U32 id : gameEntities)
 	{
@@ -1190,7 +1592,7 @@ void Editor::SubmitEditorEntityGizmos()
 		const bool hasSprite = Registry::HasComponent<SpriteComponent>(id);
 		const bool hasLight = Registry::HasComponent<PointLight>(id);
 		const bool isPrefab = Registry::HasComponent<PrefabInstance>(id);
-		const bool isSelected = entityToolActive && (id == selectedEntityId);
+		const bool isSelected = entityToolActive && IsEntitySelected(id);
 
 		if (!hasSprite && !hasLight)
 		{
@@ -1202,10 +1604,10 @@ void Editor::SubmitEditorEntityGizmos()
 			SubmitQuad(t.position, { sz, sz }, 0.785398f, fill, 8901);
 		}
 
+		// Always-visible subtle gizmos for ScenePortal, MovingPlatform, and SpotLight
 		if (Registry::HasComponent<ScenePortal>(id))
 		{
 			const ScenePortal& portal = Registry::GetComponent<ScenePortal>(id);
-			const F32 unitPx = Tilemap::UnitSize();
 			const Vector2 absScale = Math::Abs(t.scale);
 			const Vector2 pCenter = t.position + portal.offset * t.scale * unitPx;
 			const Vector2 pHalf = portal.halfExtents * absScale * unitPx;
@@ -1221,15 +1623,64 @@ void Editor::SubmitEditorEntityGizmos()
 			SubmitWireBox(pCenter, pHalf, (isSelected ? 2.0f : 1.5f) / camZoom, portalLine, 9048);
 		}
 
+		if (Registry::HasComponent<MovingPlatform>(id))
+		{
+			const MovingPlatform& plat = Registry::GetComponent<MovingPlatform>(id);
+			const Vector2 startPos = plat.initialized ? plat.originPosition : t.position;
+			const Vector2 endPos = startPos + plat.moveOffset * unitPx;
+			const F32 alpha = isSelected ? 0.95f : (entityToolActive ? 0.58f : 0.30f);
+			const Vector4 pathCol = plat.oneWay
+				? Vector4(0.98f, 0.78f, 0.24f, alpha)
+				: Vector4(0.25f, 0.92f, 0.92f, alpha);
+			SubmitLine(startPos, endPos, (isSelected ? 2.0f : 1.4f) / camZoom, pathCol, 9046);
+			SubmitWireCircle(startPos, 4.0f / camZoom, 12, 1.5f / camZoom, pathCol, 9047);
+			SubmitWireCircle(endPos, 4.5f / camZoom, 12, 1.5f / camZoom, pathCol, 9047);
+			// Arrowhead at endPos
+			const Vector2 dir = endPos - startPos;
+			const F32 len = Math::Length(dir);
+			if (len > 4.0f)
+			{
+				const Vector2 n = dir / len;
+				const Vector2 perp{ -n.y, n.x };
+				const F32 hs = 8.0f / camZoom;
+				SubmitLine(endPos, endPos - n * hs + perp * (hs * 0.55f), 1.6f / camZoom, pathCol, 9047);
+				SubmitLine(endPos, endPos - n * hs - perp * (hs * 0.55f), 1.6f / camZoom, pathCol, 9047);
+			}
+		}
+
+		if (Registry::HasComponent<SpotLight>(id))
+		{
+			const SpotLight& sl = Registry::GetComponent<SpotLight>(id);
+			const F32 alpha = isSelected ? 0.90f : (entityToolActive ? 0.40f : 0.20f);
+			const Vector4 coneCol{ sl.color.x, sl.color.y, sl.color.z, alpha };
+			constexpr F32 Deg2Rad = 3.14159265f / 180.0f;
+			const F32 baseRad = t.rotation + sl.directionAngle * Deg2Rad;
+			const F32 outerRad = Math::Clamp(sl.outerAngle, 2.0f, 90.0f) * Deg2Rad;
+			const F32 r = Math::Max(8.0f, sl.radius);
+			const Vector2 pL{ t.position.x + std::cos(baseRad - outerRad) * r, t.position.y + std::sin(baseRad - outerRad) * r };
+			const Vector2 pR{ t.position.x + std::cos(baseRad + outerRad) * r, t.position.y + std::sin(baseRad + outerRad) * r };
+			SubmitLine(t.position, pL, 1.5f / camZoom, coneCol, 9045);
+			SubmitLine(t.position, pR, 1.5f / camZoom, coneCol, 9045);
+			constexpr U32 ConeSegs = 12;
+			Vector2 prev = pL;
+			for (U32 s = 1; s <= ConeSegs; ++s)
+			{
+				const F32 a = (baseRad - outerRad) + (2.0f * outerRad) * (static_cast<F32>(s) / static_cast<F32>(ConeSegs));
+				const Vector2 next{ t.position.x + std::cos(a) * r, t.position.y + std::sin(a) * r };
+				SubmitLine(prev, next, 1.5f / camZoom, coneCol, 9045);
+				prev = next;
+			}
+		}
+
 		if (isSelected)
 		{
 			const Vector2 half = GetEntityVisualHalfExtents(id);
+			const bool isPrimary = (id == selectedEntityId);
 			const Vector4 boxCol = isPrefab
-				? Vector4(0.35f, 0.72f, 1.0f, 0.95f)
-				: Vector4(ColSelectionGold.r, ColSelectionGold.g, ColSelectionGold.b, 0.95f);
+				? Vector4(0.35f, 0.72f, 1.0f, isPrimary ? 0.98f : 0.75f)
+				: Vector4(ColSelectionGold.r, ColSelectionGold.g, ColSelectionGold.b, isPrimary ? 0.98f : 0.75f);
 			SubmitWireBox(t.position, half + Vector2(2.0f / camZoom), lineThick, boxCol, 9050);
 
-			const F32 unitPx = Tilemap::UnitSize();
 			const Vector2 absScale = Math::Abs(t.scale);
 			if (Registry::HasComponent<ColliderAABB>(id))
 			{
@@ -1238,6 +1689,26 @@ void Editor::SubmitEditorEntityGizmos()
 					? Vector4(0.98f, 0.72f, 0.20f, 0.90f)
 					: Vector4(0.25f, 0.92f, 0.42f, 0.85f);
 				SubmitWireBox(t.position + col.offset * t.scale * unitPx, col.halfExtents * absScale * unitPx, 1.5f / camZoom, colColor, 9051);
+			}
+			if (Registry::HasComponent<ColliderCircle>(id))
+			{
+				const ColliderCircle& col = Registry::GetComponent<ColliderCircle>(id);
+				const Vector4 colColor = col.isTrigger
+					? Vector4(0.98f, 0.72f, 0.20f, 0.90f)
+					: Vector4(0.25f, 0.92f, 0.42f, 0.85f);
+				const F32 r = Math::Max(1.0f, col.radius * Math::Max(absScale.x, absScale.y) * unitPx);
+				SubmitWireCircle(t.position + col.offset * t.scale * unitPx, r, 24, 1.5f / camZoom, colColor, 9051);
+			}
+			if (Registry::HasComponent<ColliderCapsule>(id))
+			{
+				const ColliderCapsule& col = Registry::GetComponent<ColliderCapsule>(id);
+				const Vector4 colColor = col.isTrigger
+					? Vector4(0.98f, 0.72f, 0.20f, 0.90f)
+					: Vector4(0.25f, 0.92f, 0.42f, 0.85f);
+				const bool horiz = (col.direction == CapsuleDirection::Horizontal);
+				const F32 r = Math::Max(1.0f, col.radius * (horiz ? absScale.y : absScale.x) * unitPx);
+				const F32 halfTot = Math::Max(r, (col.height * 0.5f) * (horiz ? absScale.x : absScale.y) * unitPx);
+				SubmitWireCapsule(t.position + col.offset * t.scale * unitPx, r, halfTot, horiz, 1.5f / camZoom, colColor, 9051);
 			}
 			if (Registry::HasComponent<Hurtbox>(id))
 			{
@@ -1249,6 +1720,125 @@ void Editor::SubmitEditorEntityGizmos()
 				const Hitbox& hit = Registry::GetComponent<Hitbox>(id);
 				SubmitWireBox(t.position + hit.offset * t.scale * unitPx, hit.halfExtents * absScale * unitPx, 1.5f / camZoom, { 0.96f, 0.30f, 0.30f, 0.80f }, 9053);
 			}
+			if (Registry::HasComponent<LightOccluder>(id))
+			{
+				const LightOccluder& occ = Registry::GetComponent<LightOccluder>(id);
+				const Vector2 occC = t.position + occ.offset * t.scale * unitPx;
+				const Vector2 occH = occ.halfExtents * absScale * unitPx;
+				const Vector4 occCol = (occ.opacity < 0.99f)
+					? Vector4(0.45f, 0.85f, 1.0f, 0.85f)
+					: Vector4(0.95f, 0.42f, 0.85f, 0.90f);
+				if (occ.shape == LightOccluderShape::Circle) { SubmitWireCircle(occC, Math::Max(occH.x, occH.y), 20, 1.5f / camZoom, occCol, 9054); }
+				else { SubmitWireBox(occC, occH, 1.5f / camZoom, occCol, 9054); }
+			}
+			if (Registry::HasComponent<Camera>(id))
+			{
+				const Camera& cam = Registry::GetComponent<Camera>(id);
+				const F32 z = Math::Max(0.05f, cam.zoom);
+				const Vector2 viewHalf = Vector2(static_cast<F32>(Renderer::TargetRenderWidth), static_cast<F32>(Renderer::TargetRenderHeight)) * (0.5f / z);
+				SubmitWireBox(t.position, viewHalf, 1.8f / camZoom, { 0.95f, 0.95f, 0.98f, 0.85f }, 9055);
+				if (cam.clampToBounds)
+				{
+					const Vector2 bCenter = (cam.boundsMin + cam.boundsMax) * 0.5f;
+					const Vector2 bHalf = Math::Abs(cam.boundsMax - cam.boundsMin) * 0.5f;
+					SubmitWireBox(bCenter, bHalf, 1.5f / camZoom, { 0.95f, 0.62f, 0.22f, 0.65f }, 9054);
+				}
+			}
+			if (Registry::HasComponent<DirectionalLight>(id))
+			{
+				const DirectionalLight& dl = Registry::GetComponent<DirectionalLight>(id);
+				constexpr F32 Deg2Rad = 3.14159265f / 180.0f;
+				const F32 rad = dl.directionAngle * Deg2Rad;
+				const Vector2 dir{ std::cos(rad), std::sin(rad) };
+				const Vector2 perp{ -dir.y, dir.x };
+				const Vector4 col{ dl.color.x, dl.color.y, dl.color.z, 0.92f };
+				const F32 len = 36.0f / camZoom;
+				const F32 sp = 10.0f / camZoom;
+				for (I32 k = -1; k <= 1; ++k)
+				{
+					const Vector2 a = t.position + perp * (sp * static_cast<F32>(k)) - dir * (len * 0.35f);
+					const Vector2 b = a + dir * len;
+					SubmitLine(a, b, 1.6f / camZoom, col, 9055);
+					SubmitLine(b, b - dir * (6.0f / camZoom) + perp * (3.5f / camZoom), 1.6f / camZoom, col, 9055);
+					SubmitLine(b, b - dir * (6.0f / camZoom) - perp * (3.5f / camZoom), 1.6f / camZoom, col, 9055);
+				}
+			}
+			if (Registry::HasComponent<AudioEmitter>(id))
+			{
+				const AudioEmitter& ae = Registry::GetComponent<AudioEmitter>(id);
+				if (ae.spatial)
+				{
+					SubmitWireCircle(t.position, ae.minDistance, 24, 1.4f / camZoom, { 0.35f, 0.88f, 0.96f, 0.85f }, 9054);
+					SubmitWireCircle(t.position, ae.maxDistance, 32, 1.2f / camZoom, { 0.35f, 0.88f, 0.96f, 0.42f }, 9054);
+				}
+			}
+		}
+	}
+
+	// Interactive Move / Rotate / Scale Gizmo at selection centroid
+	if (entityToolActive && !selectedEntityIds.Empty())
+	{
+		const Vector2 pivot = GetSelectionPivot();
+		const F32 armLen = 46.0f / camZoom;
+		const F32 thick = 2.6f / camZoom;
+		const GizmoAxis hi = (activeGizmoAxis != GizmoAxis::None) ? activeGizmoAxis : hoveredGizmoAxis;
+
+		const Vector4 colX = (hi == GizmoAxis::X) ? Vector4(1.0f, 0.95f, 0.55f, 1.0f) : Vector4(0.95f, 0.28f, 0.28f, 0.96f);
+		const Vector4 colY = (hi == GizmoAxis::Y) ? Vector4(1.0f, 0.95f, 0.55f, 1.0f) : Vector4(0.28f, 0.92f, 0.42f, 0.96f);
+		const Vector4 colC = (hi == GizmoAxis::XY) ? Vector4(1.0f, 0.98f, 0.72f, 1.0f) : Vector4(0.98f, 0.82f, 0.26f, 0.95f);
+
+		if (gizmoMode == GizmoMode::Move)
+		{
+			const Vector2 tipX{ pivot.x + armLen, pivot.y };
+			const Vector2 tipY{ pivot.x, pivot.y + armLen };
+			const F32 hs = 8.0f / camZoom;
+			SubmitLine(pivot, tipX, thick, colX, 9100);
+			SubmitLine(tipX, { tipX.x - hs, tipX.y - hs * 0.55f }, thick, colX, 9100);
+			SubmitLine(tipX, { tipX.x - hs, tipX.y + hs * 0.55f }, thick, colX, 9100);
+
+			SubmitLine(pivot, tipY, thick, colY, 9100);
+			SubmitLine(tipY, { tipY.x - hs * 0.55f, tipY.y - hs }, thick, colY, 9100);
+			SubmitLine(tipY, { tipY.x + hs * 0.55f, tipY.y - hs }, thick, colY, 9100);
+
+			SubmitQuad(pivot, { 11.0f / camZoom, 11.0f / camZoom }, 0.0f, colC, 9102);
+		}
+		else if (gizmoMode == GizmoMode::Rotate)
+		{
+			const F32 ringR = 42.0f / camZoom;
+			const Vector4 ringCol = (hi == GizmoAxis::RotateRing) ? Vector4(1.0f, 0.95f, 0.55f, 1.0f) : Vector4(0.28f, 0.86f, 0.98f, 0.95f);
+			SubmitWireCircle(pivot, ringR, 36, thick, ringCol, 9100);
+			const F32 angle = (selectedEntityId != U32_MAX && Registry::IsAlive(selectedEntityId))
+				? Registry::GetWorldTransform(selectedEntityId).rotation
+				: 0.0f;
+			const Vector2 handlePt{ pivot.x + std::cos(angle) * ringR, pivot.y + std::sin(angle) * ringR };
+			SubmitLine(pivot, handlePt, 1.8f / camZoom, ringCol, 9101);
+			SubmitQuad(handlePt, { 9.0f / camZoom, 9.0f / camZoom }, 0.785398f, ringCol, 9102);
+			SubmitQuad(pivot, { 6.0f / camZoom, 6.0f / camZoom }, 0.0f, colC, 9102);
+		}
+		else if (gizmoMode == GizmoMode::Scale)
+		{
+			const Vector2 tipX{ pivot.x + armLen, pivot.y };
+			const Vector2 tipY{ pivot.x, pivot.y + armLen };
+			const F32 tipSz = 9.0f / camZoom;
+			SubmitLine(pivot, tipX, thick, colX, 9100);
+			SubmitQuad(tipX, { tipSz, tipSz }, 0.0f, colX, 9101);
+
+			SubmitLine(pivot, tipY, thick, colY, 9100);
+			SubmitQuad(tipY, { tipSz, tipSz }, 0.0f, colY, 9101);
+
+			SubmitQuad(pivot, { 11.0f / camZoom, 11.0f / camZoom }, 0.0f, colC, 9102);
+		}
+	}
+
+	// Marquee selection box overlay
+	if (marqueeSelecting)
+	{
+		const Vector2 mCenter = (marqueeStartWorld + marqueeEndWorld) * 0.5f;
+		const Vector2 mHalf = Math::Abs(marqueeEndWorld - marqueeStartWorld) * 0.5f;
+		if (mHalf.x > 1.0f || mHalf.y > 1.0f)
+		{
+			SubmitQuad(mCenter, mHalf * 2.0f, 0.0f, { 0.24f, 0.56f, 0.96f, 0.18f }, 9120);
+			SubmitWireBox(mCenter, mHalf, 1.6f / camZoom, { 0.36f, 0.74f, 1.0f, 0.95f }, 9121);
 		}
 	}
 }
@@ -1412,7 +2002,7 @@ void Editor::RebuildEntityPalette()
 			}
 			if (created.Valid())
 			{
-				selectedEntityId = created.Id();
+				SelectSingleEntity(created.Id());
 				UI::SetActiveTab(entityTabBar.root, 0, false);
 				entityPaletteDirty = true;
 				hierarchyWindowDirty = true;
@@ -1458,12 +2048,90 @@ void Editor::RebuildEntityPalette()
 	}
 
 	// ---- INSPECTOR TAB ----
+	PruneDeadSelection();
 	F32 y = 6.0f;
+
+	// Gizmo Mode Bar (Move / Rotate / Scale)
+	{
+		const F32 gGap = 4.0f;
+		const F32 gW = (usableW - gGap * 2.0f) / 3.0f;
+		Button bMove = UI::CreateButton({ { SidePad, y }, { gW, 22_px } }, "Move (W)", gizmoMode == GizmoMode::Move ? ColButtonActive : ColButtonIdle, entityPaletteScroll.content, true, true);
+		bMove.interactable.onClickName = "EntEd_GizMove";
+		UI::RegisterAction("EntEd_GizMove", []() { gizmoMode = GizmoMode::Move; entityPaletteDirty = true; });
+
+		Button bRot = UI::CreateButton({ { SidePad + (gW + gGap), y }, { gW, 22_px } }, "Rot (E)", gizmoMode == GizmoMode::Rotate ? ColButtonActive : ColButtonIdle, entityPaletteScroll.content, true, true);
+		bRot.interactable.onClickName = "EntEd_GizRot";
+		UI::RegisterAction("EntEd_GizRot", []() { gizmoMode = GizmoMode::Rotate; entityPaletteDirty = true; });
+
+		Button bScl = UI::CreateButton({ { SidePad + (gW + gGap) * 2.0f, y }, { gW, 22_px } }, "Scale (R)", gizmoMode == GizmoMode::Scale ? ColButtonActive : ColButtonIdle, entityPaletteScroll.content, true, true);
+		bScl.interactable.onClickName = "EntEd_GizScl";
+		UI::RegisterAction("EntEd_GizScl", []() { gizmoMode = GizmoMode::Scale; entityPaletteDirty = true; });
+		y += 28.0f;
+	}
+
+	if (selectedEntityIds.Size() > 1)
+	{
+		Entity multiBanner = UI::CreatePanel({ { SidePad, y }, { usableW, 88_px } }, ColSurfaceAlt, entityPaletteScroll.content);
+		SetBorder(multiBanner, 1.0f, ColSelectionGold, 4.0f);
+
+		Entity multiLbl = UI::CreateText(
+			{ { 8_px, 4_px }, { usableW - 16.0f, 18_px } },
+			String(FORMAT, selectedEntityIds.Size(), " Entities Selected (Ctrl+Click / Drag Box)"),
+			11_px, false, true, ColSelectionGold, multiBanner
+		);
+		multiLbl.AddComponent<UIIgnoreHitTest>();
+
+		const F32 aGap = 4.0f;
+		const F32 aW = (usableW - 16.0f - aGap * 5.0f) / 6.0f;
+		const char* alignLabels[6] = { "L", "CX", "R", "T", "CY", "B" };
+		for (U32 ai = 0; ai < 6; ++ai)
+		{
+			Button ab = UI::CreateButton({ { 8.0f + (aW + aGap) * (F32)ai, 26_px }, { aW, 22_px } }, alignLabels[ai], ColButtonIdle, multiBanner, true, true);
+			ab.interactable.onClickName = String(FORMAT, "EntEd_Align_", ai);
+			UI::RegisterAction(ab.interactable.onClickName, [ai]() {
+				PruneDeadSelection();
+				if (selectedEntityIds.Size() < 2) { return; }
+				F32 minX = 1e18f, maxX = -1e18f, minY = 1e18f, maxY = -1e18f;
+				for (U32 id : selectedEntityIds)
+				{
+					const Vector2 p = Registry::GetWorldTransform(id).position;
+					minX = Math::Min(minX, p.x); maxX = Math::Max(maxX, p.x);
+					minY = Math::Min(minY, p.y); maxY = Math::Max(maxY, p.y);
+				}
+				BeginEntityTransaction("Align Entities");
+				for (U32 id : selectedEntityIds)
+				{
+					Vector2 p = Registry::GetWorldTransform(id).position;
+					if (ai == 0)      { p.x = minX; }
+					else if (ai == 1) { p.x = (minX + maxX) * 0.5f; }
+					else if (ai == 2) { p.x = maxX; }
+					else if (ai == 3) { p.y = minY; }
+					else if (ai == 4) { p.y = (minY + maxY) * 0.5f; }
+					else if (ai == 5) { p.y = maxY; }
+					Registry::SetWorldPosition(id, p);
+				}
+				EndEntityTransaction();
+				entityPaletteDirty = true;
+			});
+		}
+
+		const F32 mBtnW = (usableW - 16.0f - 4.0f) * 0.5f;
+		Button mDup = UI::CreateButton({ { 8_px, 54_px }, { mBtnW, 24_px } }, "Duplicate All", ColButtonIdle, multiBanner, true, true);
+		mDup.interactable.onClickName = "EntEd_MultiDup";
+		UI::RegisterAction("EntEd_MultiDup", DuplicateSelectedEntity);
+
+		Button mDel = UI::CreateButton({ { 8.0f + mBtnW + 4.0f, 54_px }, { mBtnW, 24_px } }, "Delete All", ColStopActive, multiBanner, true, true);
+		mDel.interactable.onClickName = "EntEd_MultiDel";
+		UI::RegisterAction("EntEd_MultiDel", DeleteSelectedEntity);
+
+		y += 94.0f;
+	}
+
 	if (selectedEntityId == U32_MAX || !Registry::IsAlive(selectedEntityId))
 	{
 		Entity emptyTxt = UI::CreateText(
 			{ { SidePad, y + 6.0f }, { usableW, 48_px } },
-			"No entity selected.\nSelect an entity in the Scene Hierarchy window or viewport.",
+			"No entity selected.\nSelect in Hierarchy, click, or drag a box in the viewport.",
 			11_px, true, false, ColTextMuted, entityPaletteScroll.content
 		);
 		emptyTxt.AddComponent<UIIgnoreHitTest>();
@@ -1546,7 +2214,7 @@ void Editor::RebuildEntityPalette()
 				Entity child = Registry::CreateEntity({ 0.0f, 0.0f }, { 1.0f, 1.0f }, 0.0f);
 				child.AddComponent<EntityName>().name = "Child";
 				Registry::SetParent(child.Id(), selId, false);
-				selectedEntityId = child.Id();
+				SelectSingleEntity(child.Id());
 				entityPaletteDirty = true;
 				hierarchyWindowDirty = true;
 			});
@@ -2079,12 +2747,18 @@ void Editor::RebuildHierarchyWindow()
 	else
 	{
 		Vector<std::pair<U32, U32>> orderedEnts = BuildHierarchicalEntityList(sceneEnts);
+		Vector<U32> orderedIds;
+		orderedIds.Reserve(orderedEnts.Size());
+		for (U32 i = 0; i < static_cast<U32>(orderedEnts.Size()); ++i)
+		{
+			orderedIds.Push(orderedEnts[i].first);
+		}
 		for (U32 i = 0; i < static_cast<U32>(orderedEnts.Size()); ++i)
 		{
 			const U32 id = orderedEnts[i].first;
 			const U32 depth = orderedEnts[i].second;
 			const F32 indent = Math::Min(static_cast<F32>(depth) * 12.0f, 60.0f);
-			const bool isSel = (id == selectedEntityId);
+			const bool isSel = IsEntitySelected(id);
 			const bool isPf = Registry::HasComponent<PrefabInstance>(id);
 
 			Button row = UI::CreateButton(
@@ -2101,8 +2775,35 @@ void Editor::RebuildHierarchyWindow()
 			txt.AddComponent<UIIgnoreHitTest>();
 
 			row.interactable.onClickName = String(FORMAT, "EntEd_SelE_", i);
-			UI::RegisterAction(row.interactable.onClickName, [id]() {
-				selectedEntityId = id;
+			UI::RegisterAction(row.interactable.onClickName, [id, orderedIds]() {
+				const bool ctrl = Input::ButtonDown(ButtonCode::Ctrl) || Input::ButtonDown(ButtonCode::LCtrl) || Input::ButtonDown(ButtonCode::RCtrl);
+				const bool shift = IsShiftHeld();
+				if (ctrl)
+				{
+					ToggleEntitySelection(id);
+				}
+				else if (shift && selectedEntityId != U32_MAX)
+				{
+					const U64 a = orderedIds.Find(selectedEntityId);
+					const U64 b = orderedIds.Find(id);
+					if (a != U64_MAX && b != U64_MAX)
+					{
+						const U64 lo = Math::Min(a, b);
+						const U64 hi = Math::Max(a, b);
+						for (U64 k = lo; k <= hi; ++k)
+						{
+							AddEntityToSelection(orderedIds[k]);
+						}
+					}
+					else
+					{
+						AddEntityToSelection(id);
+					}
+				}
+				else
+				{
+					SelectSingleEntity(id);
+				}
 				showAddComponentMenu = false;
 				if (activeTool != EditorTool::Entity)
 				{
@@ -2118,7 +2819,7 @@ void Editor::RebuildHierarchyWindow()
 			Button xBtn = UI::CreateButton({ { SidePad + usableW - 22.0f, y + 1.0f }, { 22_px, 24_px } }, "x", { 0.36f, 0.20f, 0.22f, 1.0f }, hierarchyWindowScroll.content, true, true);
 			xBtn.interactable.onClickName = String(FORMAT, "EntEd_DelE_", i);
 			UI::RegisterAction(xBtn.interactable.onClickName, [id]() {
-				selectedEntityId = id;
+				SelectSingleEntity(id);
 				DeleteSelectedEntity();
 			});
 
