@@ -385,16 +385,12 @@ void Physics::Update()
 	};
 
 	auto EvalPlatformEase = [](PlatformEasing easing, F32 t) -> F32 {
-		t = Math::Clamp(t, 0.0f, 1.0f);
 		switch (easing)
 		{
-		case PlatformEasing::Smoothstep:
-			return t * t * (3.0f - 2.0f * t);
-		case PlatformEasing::EaseInOutSine:
-			return 0.5f * (1.0f - std::cos(t * 3.14159265f));
+		case PlatformEasing::Smoothstep:    return Easing::Evaluate(Ease::Smoothstep, t);
+		case PlatformEasing::EaseInOutSine: return Easing::Evaluate(Ease::InOutSine, t);
 		case PlatformEasing::Linear:
-		default:
-			return t;
+		default:                            return Easing::Evaluate(Ease::Linear, t);
 		}
 	};
 

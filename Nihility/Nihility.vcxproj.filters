@@ -82,7 +82,16 @@
     <ClInclude Include="Core\Containers.hpp">
       <Filter>Source Files\Core</Filter>
     </ClInclude>
+    <ClInclude Include="Core\Coroutines.hpp">
+      <Filter>Source Files\Core</Filter>
+    </ClInclude>
     <ClInclude Include="Core\Time.hpp">
+      <Filter>Source Files\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="Core\Timers.hpp">
+      <Filter>Source Files\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="Core\Tween.hpp">
       <Filter>Source Files\Core</Filter>
     </ClInclude>
     <ClInclude Include="Core\Profiler.hpp">
@@ -191,6 +200,9 @@
       <Filter>Source Files\Math</Filter>
     </ClInclude>
     <ClInclude Include="Math\Quaternions.hpp">
+      <Filter>Source Files\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Math\Easing.hpp">
       <Filter>Source Files\Math</Filter>
     </ClInclude>
     <ClInclude Include="Math\Random.hpp">
@@ -324,7 +336,16 @@
     <ClCompile Include="Platform\Input.cpp">
       <Filter>Source Files\Platform</Filter>
     </ClCompile>
+    <ClCompile Include="Core\Coroutines.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
     <ClCompile Include="Core\Time.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\Timers.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\Tween.cpp">
       <Filter>Source Files\Core</Filter>
     </ClCompile>
     <ClCompile Include="Core\Profiler.cpp">

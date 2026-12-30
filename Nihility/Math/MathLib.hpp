@@ -9,4 +9,5 @@
 #include "Spline.hpp"
 #include "Noise.hpp"
 #include "Random.hpp"
+#include "Easing.hpp"
 

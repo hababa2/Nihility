@@ -2,6 +2,10 @@
 
 #include "Core/File.hpp"
 #include "Core/Logger.hpp"
+#include "Core/Timers.hpp"
+#include "Core/Tween.hpp"
+#include "Core/Coroutines.hpp"
+#include "Math/Easing.hpp"
 #include "Core/Time.hpp"
 #include "Core/Events.hpp"
 #include "Physics/Tilemap.hpp"
@@ -250,19 +254,13 @@ namespace
 {
 	F32 EvaluateTransitionEase(TransitionEase ease, F32 t)
 	{
-		t = Math::Clamp(t, 0.0f, 1.0f);
 		switch (ease)
 		{
-		case TransitionEase::Linear:
-			return t;
-		case TransitionEase::SmoothStep:
-			return t * t * (3.0f - 2.0f * t);
-		case TransitionEase::EaseInOutQuad:
-			return (t < 0.5f) ? (2.0f * t * t) : (1.0f - Math::Pow(-2.0f * t + 2.0f, 2.0f) * 0.5f);
-		case TransitionEase::EaseInOutCubic:
-			return (t < 0.5f) ? (4.0f * t * t * t) : (1.0f - Math::Pow(-2.0f * t + 2.0f, 3.0f) * 0.5f);
-		default:
-			return t;
+		case TransitionEase::Linear:         return Easing::Evaluate(Ease::Linear, t);
+		case TransitionEase::SmoothStep:     return Easing::Evaluate(Ease::Smoothstep, t);
+		case TransitionEase::EaseInOutQuad:  return Easing::Evaluate(Ease::InOutQuad, t);
+		case TransitionEase::EaseInOutCubic: return Easing::Evaluate(Ease::InOutCubic, t);
+		default:                             return Easing::Evaluate(Ease::Linear, t);
 		}
 	}
 }
@@ -1376,6 +1374,9 @@ bool SceneManager::WriteSceneFile(StringView virtualScenePath, const SceneConfig
 void SceneManager::UnloadActiveScene()
 {
 	CancelTransition();
+	Coroutines::ClearGameplay();
+	Tweens::ClearGameplay();
+	Timers::ClearGameplay();
 	DebugDraw::Clear();
 	pendingStepFrames = 0;
 	hasPendingTransition = false;
@@ -1420,6 +1421,9 @@ void SceneManager::StopPlaying()
 {
 	PauseMenu::Close();
 	CancelTransition();
+	Coroutines::ClearGameplay();
+	Tweens::ClearGameplay();
+	Timers::ClearGameplay();
 	DebugDraw::Clear();
 	pendingStepFrames = 0;
 	ClearPlayOverridePaths();

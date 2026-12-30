@@ -6,6 +6,7 @@
 #include "Core/File.hpp"
 #include "Core/Logger.hpp"
 #include "Core/Time.hpp"
+#include "Core/Tween.hpp"
 #include "Core/Profiler.hpp"
 #include "Resources/AssetRegistry.hpp"
 
@@ -25,20 +26,7 @@ bool RenderGraph::graphEnabled = true;
 
 namespace
 {
-	struct ActiveRippleState
-	{
-		bool active = false;
-		U32 passId = U32_MAX;
-		F32 elapsed = 0.0f;
-		F32 duration = 0.55f;
-		F32 maxRadius = 0.85f;
-		Vector2 centerUV{ 0.5f, 0.5f };
-		F32 strength = 0.035f;
-		F32 ringWidth = 0.07f;
-		F32 chromaSplit = 0.35f;
-		F32 rimGlow = 0.45f;
-	};
-	ActiveRippleState activeRipple{};
+	TweenHandle activeRippleTween = InvalidTweenHandle;
 
 	String TrimCopy(StringView sv)
 	{
@@ -306,24 +294,46 @@ void RenderGraph::TriggerRipple(
 		if (passId == U32_MAX) { return; }
 	}
 
-	activeRipple.active = true;
-	activeRipple.passId = passId;
-	activeRipple.elapsed = 0.0f;
-	activeRipple.duration = Math::Max(0.05f, duration);
-	activeRipple.maxRadius = Math::Max(0.05f, maxRadius);
-	activeRipple.centerUV = { Math::Clamp(screenUV.x, 0.0f, 1.0f), Math::Clamp(screenUV.y, 0.0f, 1.0f) };
-	activeRipple.strength = strength;
-	activeRipple.ringWidth = Math::Max(0.005f, ringWidth);
-	activeRipple.chromaSplit = Math::Max(0.0f, chromaSplit);
-	activeRipple.rimGlow = Math::Max(0.0f, rimGlow);
+	const F32 clampedDuration = Math::Max(0.05f, duration);
+	const F32 clampedMaxRadius = Math::Max(0.05f, maxRadius);
+	const Vector2 clampedUV{ Math::Clamp(screenUV.x, 0.0f, 1.0f), Math::Clamp(screenUV.y, 0.0f, 1.0f) };
+	const F32 clampedWidth = Math::Max(0.005f, ringWidth);
+	const F32 clampedChroma = Math::Max(0.0f, chromaSplit);
+	const F32 clampedRim = Math::Max(0.0f, rimGlow);
+
+	if (activeRippleTween != InvalidTweenHandle)
+	{
+		Tweens::Cancel(activeRippleTween);
+		activeRippleTween = InvalidTweenHandle;
+	}
 
 	if (PostProcessPass* p = GetPostProcess(passId))
 	{
 		p->enabled = true;
 		p->intensity = 1.0f;
-		p->params0 = { activeRipple.centerUV.x, activeRipple.centerUV.y, 0.001f, activeRipple.ringWidth };
-		p->params1 = { activeRipple.strength, activeRipple.chromaSplit, activeRipple.rimGlow, 0.0f };
+		p->params0 = { clampedUV.x, clampedUV.y, 0.001f, clampedWidth };
+		p->params1 = { strength, clampedChroma, clampedRim, 0.0f };
 	}
+
+	activeRippleTween = Tweens::Float(0.0f, 1.0f, clampedDuration, Ease::Linear,
+		[passId, clampedUV, clampedMaxRadius, clampedWidth, strength, clampedChroma, clampedRim](F32 t) {
+			if (PostProcessPass* rp = RenderGraph::GetPostProcess(passId))
+			{
+				const F32 fadeT = Math::Clamp((t - 0.65f) / 0.35f, 0.0f, 1.0f);
+				const F32 fade = 1.0f - Easing::Evaluate(Ease::Smoothstep, fadeT);
+				rp->intensity = fade;
+				rp->params0 = { clampedUV.x, clampedUV.y, Math::Max(0.001f, t * clampedMaxRadius), clampedWidth };
+				rp->params1 = { strength, clampedChroma, clampedRim, 0.0f };
+			}
+		}
+	).OnComplete([passId]() {
+		if (PostProcessPass* rp = RenderGraph::GetPostProcess(passId))
+		{
+			rp->params0.z = 0.0f;
+			rp->intensity = 0.0f;
+		}
+		activeRippleTween = InvalidTweenHandle;
+	}).Handle();
 }
 
 Vector<ShaderParamDesc> RenderGraph::ParseShaderParams(StringView shaderVirtualPath)
@@ -851,34 +861,6 @@ const RenderTarget* RenderGraph::Execute(
 				src = dst;
 				dst = tmp;
 			}
-		}
-	}
-
-	// Advance any active scripted shockwave ripple
-	if (activeRipple.active)
-	{
-		if (PostProcessPass* rp = GetPostProcess(activeRipple.passId))
-		{
-			activeRipple.elapsed += dt;
-			const F32 t = Math::Clamp(activeRipple.elapsed / activeRipple.duration, 0.0f, 1.0f);
-			if (t >= 1.0f)
-			{
-				rp->params0.z = 0.0f;
-				rp->intensity = 0.0f;
-				activeRipple.active = false;
-			}
-			else
-			{
-				const F32 fadeT = Math::Clamp((t - 0.65f) / 0.35f, 0.0f, 1.0f);
-				const F32 fade = 1.0f - (fadeT * fadeT * (3.0f - 2.0f * fadeT));
-				rp->intensity = fade;
-				rp->params0 = { activeRipple.centerUV.x, activeRipple.centerUV.y, Math::Max(0.001f, t * activeRipple.maxRadius), activeRipple.ringWidth };
-				rp->params1 = { activeRipple.strength, activeRipple.chromaSplit, activeRipple.rimGlow, 0.0f };
-			}
-		}
-		else
-		{
-			activeRipple.active = false;
 		}
 	}
 

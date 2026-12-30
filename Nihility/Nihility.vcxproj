@@ -112,6 +112,7 @@
     <ClInclude Include="Math\Matrices.hpp" />
     <ClInclude Include="Math\Noise.hpp" />
     <ClInclude Include="Math\Quaternions.hpp" />
+    <ClInclude Include="Math\Easing.hpp" />
     <ClInclude Include="Math\Random.hpp" />
     <ClInclude Include="Math\Spline.hpp" />
     <ClInclude Include="Math\Vectors.hpp" />
@@ -128,7 +129,10 @@
     <ClInclude Include="Core\Profiler.hpp" />
     <ClInclude Include="Core\SaveSystem.hpp" />
     <ClInclude Include="Core\Settings.hpp" />
+    <ClInclude Include="Core\Coroutines.hpp" />
     <ClInclude Include="Core\Time.hpp" />
+    <ClInclude Include="Core\Timers.hpp" />
+    <ClInclude Include="Core\Tween.hpp" />
     <ClInclude Include="Defines.hpp" />
     <ClInclude Include="TypeTraits.hpp" />
     <ClInclude Include="Nihility.hpp" />
@@ -211,7 +215,10 @@
     <ClCompile Include="Core\Profiler.cpp" />
     <ClCompile Include="Core\SaveSystem.cpp" />
     <ClCompile Include="Core\Settings.cpp" />
+    <ClCompile Include="Core\Coroutines.cpp" />
     <ClCompile Include="Core\Time.cpp" />
+    <ClCompile Include="Core\Timers.cpp" />
+    <ClCompile Include="Core\Tween.cpp" />
     <ClCompile Include="Nihility.cpp" />
     <ClCompile Include="Physics\Physics.cpp" />
     <ClCompile Include="Physics\Tilemap.cpp" />

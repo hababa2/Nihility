@@ -12,6 +12,9 @@
 #include "Core/Settings.hpp"
 #include "Core/SaveSystem.hpp"
 #include "Core/Events.hpp"
+#include "Core/Timers.hpp"
+#include "Core/Tween.hpp"
+#include "Core/Coroutines.hpp"
 #include "Physics/Physics.hpp"
 #include "Physics/Tilemap.hpp"
 #include "Resources/Resources.hpp"
@@ -65,6 +68,9 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 	PauseMenu::Initialize();
 	Profiler::Initialize();
 	if (!Events::Initialize()) { return FailBoot(); }
+	Timers::Initialize();
+	Tweens::Initialize();
+	Coroutines::Initialize();
 
 	const bool useEditor = config.editorMode;
 
@@ -195,6 +201,7 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 						Input::BeginFixedStep();
 						Registry::FixedUpdate();
 						SceneManager::FixedUpdate((F32)Time::FixedDeltaTime());
+						Coroutines::FixedUpdate();
 						Input::EndFixedStep();
 					} while (Time::ConsumeFixedStep());
 				}
@@ -228,6 +235,7 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 					Input::BeginFixedStep();
 					Registry::FixedUpdate();
 					SceneManager::FixedUpdate(fixedDt);
+					Coroutines::FixedUpdate();
 					Input::EndFixedStep();
 				}
 
@@ -247,6 +255,18 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 		{
 			Time::ResetFixedAccumulator();
 			Input::ClearFixedLatches();
+		}
+
+		{
+			NH_PROFILE_CPU_SCOPE("Timers, Tweens & Coroutines", ProfilerColors::Emerald);
+			const bool advanceGameplay = (SceneManager::state == EngineState::Playing && !SceneManager::ShouldPauseForTransition());
+			const F32 scaledDt = advanceGameplay
+				? (steppedThisFrame ? static_cast<F32>(Time::FixedDeltaTime()) : static_cast<F32>(Time::DeltaTime()))
+				: 0.0f;
+			const F32 unscaledDt = static_cast<F32>(Time::UnscaledDeltaTime());
+			Timers::Update(scaledDt, unscaledDt);
+			Tweens::Update(scaledDt, unscaledDt);
+			Coroutines::Update(scaledDt, unscaledDt);
 		}
 
 		{
@@ -317,6 +337,9 @@ void Nihility::Shutdown()
 	ParticleSystem::Shutdown();
 	AnimationSystem::Shutdown();
 	Physics::Shutdown();
+	Coroutines::Shutdown();
+	Tweens::Shutdown();
+	Timers::Shutdown();
 	UI::Shutdown();
 	Registry::Shutdown();
 	Resources::Shutdown();
