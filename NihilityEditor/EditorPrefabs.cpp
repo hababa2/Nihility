@@ -971,17 +971,145 @@ void Editor::HandleEntityViewportInput(const Vector2& worldMouse, F32 camZoom)
 
 	if (Input::OnButtonDown(ButtonCode::RightMouse))
 	{
+		UI::ClearFocus();
+		const Vector2 screenMouse = Input::MousePosition();
 		U32 hitId = PickEntityAt(worldMouse);
+
+		auto SpawnPresetAt = [](const Vector2& pos, const char* name, U32 presetKind)
+		{
+			BeginEntityTransaction(String(FORMAT, "Create ", name));
+			Entity created = Registry::CreateEntity(pos, { 1.0f, 1.0f }, 0.0f);
+			created.AddComponent<EntityName>().name = name;
+			if (presetKind == 1)
+			{
+				PointLight& pl = created.AddComponent<PointLight>();
+				pl.color = defaultLightColor;
+				pl.radius = defaultLightRadius;
+				pl.intensity = defaultLightIntensity;
+			}
+			else if (presetKind == 2)
+			{
+				created.AddComponent<Camera>();
+			}
+			SelectSingleEntity(created.Id());
+			EndEntityTransaction();
+			entityPaletteDirty = true;
+			hierarchyWindowDirty = true;
+			lightPaletteDirty = true;
+		};
+
+		Vector<ContextMenuItem> items;
 		if (hitId != U32_MAX)
 		{
-			if (!IsEntitySelected(hitId)) { SelectSingleEntity(hitId); }
-			DeleteSelectedEntity();
+			if (!IsEntitySelected(hitId))
+			{
+				SelectSingleEntity(hitId);
+				entityPaletteDirty = true;
+				hierarchyWindowDirty = true;
+			}
+			else
+			{
+				selectedEntityId = hitId;
+			}
+
+			const U64 selCount = selectedEntityIds.Size();
+			items.Push({ "Move Gizmo",   "W", []() { gizmoMode = GizmoMode::Move; entityPaletteDirty = true; } });
+			items.Push({ "Rotate Gizmo", "E", []() { gizmoMode = GizmoMode::Rotate; entityPaletteDirty = true; } });
+			items.Push({ "Scale Gizmo",  "R", []() { gizmoMode = GizmoMode::Scale; entityPaletteDirty = true; } });
+			items.Push(ContextMenuItem::Separator());
+
+			items.Push({ "Focus in Viewport", "", [hitId]() {
+				if (!Registry::IsAlive(hitId) || !cameraEntity.Valid() || !Registry::IsAlive(cameraEntity.Id())) { return; }
+				Transform2D& camT = Registry::GetTransform(cameraEntity.Id());
+				F32 zoom = Math::Max(0.1f, camT.scale.x);
+				camT.position = Registry::GetWorldTransform(hitId).position - Vector2((F32)Renderer::TargetRenderWidth, (F32)Renderer::TargetRenderHeight) * (0.5f / zoom);
+			} });
+
+			items.Push({ selCount > 1 ? String(FORMAT, "Duplicate (", selCount, ")") : String("Duplicate"), "Ctrl+D", DuplicateSelectedEntity });
+
+			if (selCount == 1)
+			{
+				items.Push({ "Add Child Entity", "", [hitId]() {
+					if (!Registry::IsAlive(hitId)) { return; }
+					BeginEntityTransaction("Add Child Entity");
+					Entity child = Registry::CreateEntity({ 0.0f, 0.0f }, { 1.0f, 1.0f }, 0.0f);
+					child.AddComponent<EntityName>().name = "Child";
+					Registry::SetParent(child.Id(), hitId, false);
+					SelectSingleEntity(child.Id());
+					EndEntityTransaction();
+					entityPaletteDirty = true;
+					hierarchyWindowDirty = true;
+				} });
+
+				if (Registry::GetParent(hitId) != U32_MAX)
+				{
+					items.Push({ "Unparent to Root", "", [hitId]() {
+						if (!Registry::IsAlive(hitId)) { return; }
+						BeginEntityTransaction("Unparent Entity");
+						Registry::RemoveParent(hitId, true);
+						EndEntityTransaction();
+						entityPaletteDirty = true;
+						hierarchyWindowDirty = true;
+					} });
+				}
+
+				if (Registry::HasComponent<PrefabInstance>(hitId))
+				{
+					const AssetId pfId = Registry::GetComponent<PrefabInstance>(hitId).prefabId;
+					items.Push({ "Edit Linked Prefab...", "", [pfId]() {
+						if (pfId != InvalidAssetId) { OpenPrefabEditor(false, pfId); }
+					} });
+				}
+			}
+
+			items.Push(ContextMenuItem::Separator());
+			items.Push({
+				selCount > 1 ? String(FORMAT, "Delete (", selCount, ")") : String("Delete"),
+				"Del",
+				DeleteSelectedEntity,
+				false, true, false
+			});
 		}
-		else if (activePrefabId != InvalidAssetId)
+		else
 		{
-			activePrefabId = InvalidAssetId;
-			entityPaletteDirty = true;
+			const Vector2 spawnPos = worldMouse;
+			if (activePrefabId != InvalidAssetId)
+			{
+				items.Push({ "Place Armed Prefab Here", "", [spawnPos]() {
+					BeginEntityTransaction("Place Prefab");
+					Entity placed = PrefabManager::Instantiate(activePrefabId, spawnPos, 0.0f, true);
+					if (placed.Valid())
+					{
+						SelectSingleEntity(placed.Id());
+						EndEntityTransaction();
+						entityPaletteDirty = true;
+						hierarchyWindowDirty = true;
+						lightPaletteDirty = true;
+					}
+					else { CancelEntityTransaction(); }
+				} });
+				items.Push({ "Clear Armed Prefab", "", []() {
+					activePrefabId = InvalidAssetId;
+					entityPaletteDirty = true;
+				} });
+				items.Push(ContextMenuItem::Separator());
+			}
+
+			items.Push({ "+ Empty Entity Here",    "", [SpawnPresetAt, spawnPos]() { SpawnPresetAt(spawnPos, "NewEntity", 0); } });
+			items.Push({ "+ Point Light Here",     "", [SpawnPresetAt, spawnPos]() { SpawnPresetAt(spawnPos, "PointLight", 1); } });
+			items.Push({ "+ Camera Here",          "", [SpawnPresetAt, spawnPos]() { SpawnPresetAt(spawnPos, "Camera", 2); } });
+			items.Push(ContextMenuItem::Separator());
+			items.Push({ "Select All Entities", "Ctrl+A", []() {
+				Vector<U32> allEnts = GetWorldSceneEntities();
+				selectedEntityIds.Clear();
+				for (U32 id : allEnts) { selectedEntityIds.Push(id); }
+				selectedEntityId = selectedEntityIds.Empty() ? U32_MAX : selectedEntityIds[0];
+				entityPaletteDirty = true;
+				hierarchyWindowDirty = true;
+			} });
 		}
+
+		OpenContextMenu(screenMouse, Move(items));
 		return;
 	}
 
@@ -1470,6 +1598,223 @@ void Editor::UpdateHierarchyDragDrop()
 	}
 }
 
+void Editor::HandlePanelContextMenus()
+{
+	if (!Input::OnButtonDown(ButtonCode::RightMouse)) { return; }
+
+	const Vector2 mousePos = Input::MousePosition();
+
+	auto PointInUI = [&](Entity uiEnt) -> bool
+	{
+		if (!uiEnt.Valid() || !Registry::IsAlive(uiEnt.Id()) || !Registry::HasComponent<UIRect>(uiEnt.Id())) { return false; }
+		const UIRect& r = Registry::GetComponent<UIRect>(uiEnt.Id());
+		if (r.cascadedHidden) { return false; }
+		const Vector2 p = UI::GetAbsoluteUIPosition(uiEnt.Id());
+		const Scissor sc = UI::GetAbsoluteScissor(uiEnt.Id());
+		if (mousePos.x < sc.offset.x || mousePos.x > sc.offset.x + sc.extent.x ||
+			mousePos.y < sc.offset.y || mousePos.y > sc.offset.y + sc.extent.y)
+		{
+			return false;
+		}
+		return mousePos.x >= p.x && mousePos.x <= (p.x + r.resolvedSize.x) &&
+			mousePos.y >= p.y && mousePos.y <= (p.y + r.resolvedSize.y);
+	};
+
+	auto ViewportCenterPos = []() -> Vector2
+	{
+		if (cameraEntity.Valid() && Registry::IsAlive(cameraEntity.Id()))
+		{
+			const Transform2D& camT = Registry::GetTransform(cameraEntity.Id());
+			F32 zoom = Math::Max(0.1f, camT.scale.x);
+			return camT.position + Vector2((F32)Renderer::TargetRenderWidth, (F32)Renderer::TargetRenderHeight) * (0.5f / zoom);
+		}
+		return { 128.0f, 128.0f };
+	};
+
+	// 1. Entity Hierarchy rows & empty space
+	if (PointInUI(hierarchyWindowScroll.viewport))
+	{
+		U32 hitEntId = U32_MAX;
+		for (U32 i = 0; i < static_cast<U32>(hierarchyRowEntities.Size()); ++i)
+		{
+			if (PointInUI(hierarchyRowEntities[i].second))
+			{
+				hitEntId = hierarchyRowEntities[i].first;
+				break;
+			}
+		}
+
+		Vector<ContextMenuItem> items;
+		if (hitEntId != U32_MAX && Registry::IsAlive(hitEntId))
+		{
+			if (!IsEntitySelected(hitEntId))
+			{
+				SelectSingleEntity(hitEntId);
+			}
+			else
+			{
+				selectedEntityId = hitEntId;
+			}
+			if (activeTool != EditorTool::Entity)
+			{
+				activeTool = EditorTool::Entity;
+				SyncRightPaletteMode();
+				RefreshButtonHighlights();
+			}
+			UI::SetActiveTab(entityTabBar.root, 0, false);
+			entityPaletteDirty = true;
+			hierarchyWindowDirty = true;
+
+			const U64 selCount = selectedEntityIds.Size();
+			items.Push({ "Focus in Viewport", "", [hitEntId]() {
+				if (!Registry::IsAlive(hitEntId) || !cameraEntity.Valid() || !Registry::IsAlive(cameraEntity.Id())) { return; }
+				Transform2D& camT = Registry::GetTransform(cameraEntity.Id());
+				F32 zoom = Math::Max(0.1f, camT.scale.x);
+				camT.position = Registry::GetWorldTransform(hitEntId).position - Vector2((F32)Renderer::TargetRenderWidth, (F32)Renderer::TargetRenderHeight) * (0.5f / zoom);
+			} });
+			items.Push({ selCount > 1 ? String(FORMAT, "Duplicate (", selCount, ")") : String("Duplicate"), "Ctrl+D", DuplicateSelectedEntity });
+			if (selCount == 1)
+			{
+				items.Push({ "Add Child Entity", "", [hitEntId]() {
+					if (!Registry::IsAlive(hitEntId)) { return; }
+					BeginEntityTransaction("Add Child Entity");
+					Entity child = Registry::CreateEntity({ 0.0f, 0.0f }, { 1.0f, 1.0f }, 0.0f);
+					child.AddComponent<EntityName>().name = "Child";
+					Registry::SetParent(child.Id(), hitEntId, false);
+					SelectSingleEntity(child.Id());
+					EndEntityTransaction();
+					entityPaletteDirty = true;
+					hierarchyWindowDirty = true;
+				} });
+				if (Registry::GetParent(hitEntId) != U32_MAX)
+				{
+					items.Push({ "Unparent to Root", "", [hitEntId]() {
+						if (!Registry::IsAlive(hitEntId)) { return; }
+						BeginEntityTransaction("Unparent Entity");
+						Registry::RemoveParent(hitEntId, true);
+						EndEntityTransaction();
+						entityPaletteDirty = true;
+						hierarchyWindowDirty = true;
+					} });
+				}
+				if (Registry::HasComponent<PrefabInstance>(hitEntId))
+				{
+					const AssetId pfId = Registry::GetComponent<PrefabInstance>(hitEntId).prefabId;
+					items.Push({ "Edit Linked Prefab...", "", [pfId]() {
+						if (pfId != InvalidAssetId) { OpenPrefabEditor(false, pfId); }
+					} });
+				}
+			}
+			items.Push(ContextMenuItem::Separator());
+			items.Push({
+				selCount > 1 ? String(FORMAT, "Delete (", selCount, ")") : String("Delete"),
+				"Del",
+				DeleteSelectedEntity,
+				false, true, false
+			});
+		}
+		else
+		{
+			auto SpawnCenter = [ViewportCenterPos](const char* name, U32 presetKind)
+			{
+				BeginEntityTransaction(String(FORMAT, "Create ", name));
+				Entity created = Registry::CreateEntity(ViewportCenterPos(), { 1.0f, 1.0f }, 0.0f);
+				created.AddComponent<EntityName>().name = name;
+				if (presetKind == 1)
+				{
+					PointLight& pl = created.AddComponent<PointLight>();
+					pl.color = defaultLightColor;
+					pl.radius = defaultLightRadius;
+					pl.intensity = defaultLightIntensity;
+				}
+				else if (presetKind == 2)
+				{
+					created.AddComponent<Camera>();
+				}
+				SelectSingleEntity(created.Id());
+				EndEntityTransaction();
+				if (activeTool != EditorTool::Entity)
+				{
+					activeTool = EditorTool::Entity;
+					SyncRightPaletteMode();
+					RefreshButtonHighlights();
+				}
+				UI::SetActiveTab(entityTabBar.root, 0, false);
+				entityPaletteDirty = true;
+				hierarchyWindowDirty = true;
+				lightPaletteDirty = true;
+			};
+
+			items.Push({ "+ Empty Entity",    "", [SpawnCenter]() { SpawnCenter("NewEntity", 0); } });
+			items.Push({ "+ Point Light",     "", [SpawnCenter]() { SpawnCenter("PointLight", 1); } });
+			items.Push({ "+ Camera",          "", [SpawnCenter]() { SpawnCenter("Camera", 2); } });
+			items.Push(ContextMenuItem::Separator());
+			items.Push({ "Select All", "Ctrl+A", []() {
+				Vector<U32> allEnts = GetWorldSceneEntities();
+				selectedEntityIds.Clear();
+				for (U32 id : allEnts) { selectedEntityIds.Push(id); }
+				selectedEntityId = selectedEntityIds.Empty() ? U32_MAX : selectedEntityIds[0];
+				entityPaletteDirty = true;
+				hierarchyWindowDirty = true;
+			} });
+		}
+
+		OpenContextMenu(mousePos, Move(items));
+		return;
+	}
+
+	// 2. Prefab List rows
+	if (PointInUI(prefabListScroll.viewport))
+	{
+		AssetId hitPfId = InvalidAssetId;
+		for (U32 i = 0; i < static_cast<U32>(prefabRowEntities.Size()); ++i)
+		{
+			if (PointInUI(prefabRowEntities[i].second))
+			{
+				hitPfId = prefabRowEntities[i].first;
+				break;
+			}
+		}
+
+		if (hitPfId != InvalidAssetId)
+		{
+			const bool isArmed = (activePrefabId == hitPfId);
+			Vector<ContextMenuItem> items;
+			items.Push({ isArmed ? "Disarm Brush" : "Arm Brush for Placement", "", [hitPfId, isArmed]() {
+				activePrefabId = isArmed ? InvalidAssetId : hitPfId;
+				entityPaletteDirty = true;
+			} });
+			items.Push({ "Place at Viewport Center", "", [hitPfId, ViewportCenterPos]() {
+				BeginEntityTransaction("Place Prefab");
+				Entity created = PrefabManager::Instantiate(hitPfId, ViewportCenterPos(), 0.0f, true);
+				if (created.Valid())
+				{
+					SelectSingleEntity(created.Id());
+					EndEntityTransaction();
+					UI::SetActiveTab(entityTabBar.root, 0, false);
+					entityPaletteDirty = true;
+					hierarchyWindowDirty = true;
+					lightPaletteDirty = true;
+				}
+				else { CancelEntityTransaction(); }
+			} });
+			items.Push({ "Edit Prefab...", "", [hitPfId]() {
+				OpenPrefabEditor(false, hitPfId);
+			} });
+			items.Push(ContextMenuItem::Separator());
+			items.Push({ "Delete Prefab", "", [hitPfId]() {
+				PrefabManager::DeletePrefab(hitPfId);
+				if (activePrefabId == hitPfId) { activePrefabId = InvalidAssetId; }
+				SetStatusToast("Deleted prefab and unpacked live instances.");
+				entityPaletteDirty = true;
+				hierarchyWindowDirty = true;
+			}, false, true, false });
+
+			OpenContextMenu(mousePos, Move(items));
+		}
+	}
+}
+
 void Editor::SubmitEditorEntityGizmos()
 {
 	if (SceneManager::CurrentState() != EngineState::Editor) { return; }
@@ -1898,6 +2243,7 @@ void Editor::RebuildEntityPalette()
 		UI::CreateText({ { SidePad, py }, { usableW, 18_px } }, pfHdr, 12_px, false, false, ColTextMuted, prefabListScroll.content).AddComponent<UIIgnoreHitTest>();
 		py += 20.0f;
 
+		prefabRowEntities.Clear();
 		if (prefabs.Empty())
 		{
 			Entity emptyPf = UI::CreateText(
@@ -1916,10 +2262,11 @@ void Editor::RebuildEntityPalette()
 				const bool isBrush = (pf->id == activePrefabId);
 
 				Button row = UI::CreateButton(
-					{ { SidePad, py }, { usableW - 42.0f, 30_px } },
+					{ { SidePad, py }, { usableW, 30_px } },
 					"", isBrush ? ColButtonActive : ColSurfaceAlt, prefabListScroll.content, true, true
 				);
 				SetBorder(row.entity, isBrush ? 1.5f : 1.0f, isBrush ? ColSelectionGold : ColBorderSubtle, 4.0f);
+				prefabRowEntities.Push({ pf->id, row.entity });
 
 				Entity icon = UI::CreatePanel({ { 5_px, 5_px }, { 20_px, 20_px } }, ColPrefabBlue, row.entity);
 				SetBorder(icon, 1.0f, ColBorderSubtle, 3.0f);
@@ -1955,7 +2302,7 @@ void Editor::RebuildEntityPalette()
 				}
 				icon.AddComponent<UIIgnoreHitTest>();
 
-				Entity lbl = UI::CreateText({ { 30_px, 0_px }, { Math::Max(40.0f, usableW - 78.0f), 30_px } }, pf->name, 12_px, false, true, ColTextPrimary, row.entity);
+				Entity lbl = UI::CreateText({ { 30_px, 0_px }, { Math::Max(40.0f, usableW - 38.0f), 30_px } }, pf->name, 12_px, false, true, ColTextPrimary, row.entity);
 				lbl.GetComponent<UIText>().verticalCenter = true;
 				lbl.AddComponent<UIIgnoreHitTest>();
 
@@ -1964,12 +2311,6 @@ void Editor::RebuildEntityPalette()
 				UI::RegisterAction(row.interactable.onClickName, [pfId]() {
 					activePrefabId = (activePrefabId == pfId) ? InvalidAssetId : pfId;
 					entityPaletteDirty = true;
-				});
-
-				Button editBtn = UI::CreateButton({ { SidePad + usableW - 38.0f, py + 2.0f }, { 38_px, 26_px } }, "Edit", ColButtonIdle, prefabListScroll.content, true, true);
-				editBtn.interactable.onClickName = String(FORMAT, "EntEd_EditPf_", i);
-				UI::RegisterAction(editBtn.interactable.onClickName, [pfId]() {
-					OpenPrefabEditor(false, pfId);
 				});
 
 				py += 34.0f;
@@ -2071,12 +2412,12 @@ void Editor::RebuildEntityPalette()
 
 	if (selectedEntityIds.Size() > 1)
 	{
-		Entity multiBanner = UI::CreatePanel({ { SidePad, y }, { usableW, 88_px } }, ColSurfaceAlt, entityPaletteScroll.content);
+		Entity multiBanner = UI::CreatePanel({ { SidePad, y }, { usableW, 56_px } }, ColSurfaceAlt, entityPaletteScroll.content);
 		SetBorder(multiBanner, 1.0f, ColSelectionGold, 4.0f);
 
 		Entity multiLbl = UI::CreateText(
 			{ { 8_px, 4_px }, { usableW - 16.0f, 18_px } },
-			String(FORMAT, selectedEntityIds.Size(), " Entities Selected (Ctrl+Click / Drag Box)"),
+			String(FORMAT, selectedEntityIds.Size(), " Entities Selected (Right-Click for actions)"),
 			11_px, false, true, ColSelectionGold, multiBanner
 		);
 		multiLbl.AddComponent<UIIgnoreHitTest>();
@@ -2115,16 +2456,7 @@ void Editor::RebuildEntityPalette()
 			});
 		}
 
-		const F32 mBtnW = (usableW - 16.0f - 4.0f) * 0.5f;
-		Button mDup = UI::CreateButton({ { 8_px, 54_px }, { mBtnW, 24_px } }, "Duplicate All", ColButtonIdle, multiBanner, true, true);
-		mDup.interactable.onClickName = "EntEd_MultiDup";
-		UI::RegisterAction("EntEd_MultiDup", DuplicateSelectedEntity);
-
-		Button mDel = UI::CreateButton({ { 8.0f + mBtnW + 4.0f, 54_px }, { mBtnW, 24_px } }, "Delete All", ColStopActive, multiBanner, true, true);
-		mDel.interactable.onClickName = "EntEd_MultiDel";
-		UI::RegisterAction("EntEd_MultiDel", DeleteSelectedEntity);
-
-		y += 94.0f;
+		y += 62.0f;
 	}
 
 	if (selectedEntityId == U32_MAX || !Registry::IsAlive(selectedEntityId))
@@ -2666,14 +2998,7 @@ void Editor::RebuildEntityPalette()
 			y += 4.0f;
 		}
 
-		Button dupBtn = UI::CreateButton({ { SidePad, y }, { halfW, 26_px } }, "Duplicate", ColButtonIdle, entityPaletteScroll.content, true, true);
-		dupBtn.interactable.onClickName = "EntEd_Duplicate";
-		UI::RegisterAction("EntEd_Duplicate", DuplicateSelectedEntity);
-
-		Button delBtn = UI::CreateButton({ { SidePad + halfW + 6.0f, y }, { halfW, 26_px } }, "Delete", ColStopActive, entityPaletteScroll.content, true, true);
-		delBtn.interactable.onClickName = "EntEd_Delete";
-		UI::RegisterAction("EntEd_Delete", DeleteSelectedEntity);
-		y += 34.0f;
+		y += 6.0f;
 	}
 
 	UI::CreateContainer({ { SidePad, y }, { usableW, 12_px } }, entityPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
@@ -2762,7 +3087,7 @@ void Editor::RebuildHierarchyWindow()
 			const bool isPf = Registry::HasComponent<PrefabInstance>(id);
 
 			Button row = UI::CreateButton(
-				{ { SidePad + indent, y }, { Math::Max(60.0f, usableW - 26.0f - indent), 26_px } },
+				{ { SidePad + indent, y }, { Math::Max(60.0f, usableW - indent), 26_px } },
 				"", isSel ? ColButtonActive : ColSurfaceAlt, hierarchyWindowScroll.content, true, true
 			);
 			SetBorder(row.entity, isSel ? 1.5f : 1.0f, isSel ? ColSelectionGold : ColBorderSubtle, 3.0f);
@@ -2770,7 +3095,7 @@ void Editor::RebuildHierarchyWindow()
 
 			String prefix = (depth > 0u) ? String("|- ") : String();
 			String rowName = prefix + (isPf ? "[P] " : "") + GetEntityDisplayName(id);
-			Entity txt = UI::CreateText({ { 6_px, 0_px }, { Math::Max(40.0f, usableW - 38.0f - indent), 26_px } }, rowName, 11_px, false, true, isPf && !isSel ? ColOverrideAccent : ColTextPrimary, row.entity);
+			Entity txt = UI::CreateText({ { 6_px, 0_px }, { Math::Max(40.0f, usableW - 12.0f - indent), 26_px } }, rowName, 11_px, false, true, isPf && !isSel ? ColOverrideAccent : ColTextPrimary, row.entity);
 			txt.GetComponent<UIText>().verticalCenter = true;
 			txt.AddComponent<UIIgnoreHitTest>();
 
@@ -2814,13 +3139,6 @@ void Editor::RebuildHierarchyWindow()
 				UI::SetActiveTab(entityTabBar.root, 0, false);
 				entityPaletteDirty = true;
 				hierarchyWindowDirty = true;
-			});
-
-			Button xBtn = UI::CreateButton({ { SidePad + usableW - 22.0f, y + 1.0f }, { 22_px, 24_px } }, "x", { 0.36f, 0.20f, 0.22f, 1.0f }, hierarchyWindowScroll.content, true, true);
-			xBtn.interactable.onClickName = String(FORMAT, "EntEd_DelE_", i);
-			UI::RegisterAction(xBtn.interactable.onClickName, [id]() {
-				SelectSingleEntity(id);
-				DeleteSelectedEntity();
 			});
 
 			y += 30.0f;

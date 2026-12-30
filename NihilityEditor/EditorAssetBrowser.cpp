@@ -23,6 +23,11 @@
 Entity Editor::assetBrowserPanel{};
 Entity Editor::assetBrowserHeader{};
 Entity Editor::assetBrowserBody{};
+Entity Editor::assetBrowserFilterBar{};
+Entity Editor::assetBrowserSearchInput{};
+Vector<std::pair<AssetType, Entity>> Editor::assetBrowserFilterButtons{};
+String Editor::assetBrowserSearchQuery{};
+AssetType Editor::assetBrowserTypeFilter = AssetType::Unknown;
 ScrollAreaEntities Editor::assetBrowserTreeScroll{};
 ScrollAreaEntities Editor::assetBrowserGridScroll{};
 bool Editor::assetBrowserCollapsed = false;
@@ -48,7 +53,25 @@ namespace
 	using namespace EditorTheme;
 
 	constexpr F32 AssetHeaderH = 28.0f;
+	constexpr F32 AssetFilterBarH = 28.0f;
 	constexpr F32 AssetTreeW = 164.0f;
+
+	bool ContainsCaseInsensitive(StringView haystack, StringView needle)
+	{
+		if (needle.Empty()) { return true; }
+		if (haystack.Size() < needle.Size()) { return false; }
+		auto ToLow = [](char c) -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
+		for (U64 i = 0; i + needle.Size() <= haystack.Size(); ++i)
+		{
+			bool ok = true;
+			for (U64 j = 0; j < needle.Size(); ++j)
+			{
+				if (ToLow(haystack[i + j]) != ToLow(needle[j])) { ok = false; break; }
+			}
+			if (ok) { return true; }
+		}
+		return false;
+	}
 
 	AssetId gLastClickedAssetId = InvalidAssetId;
 	F64 gLastClickedAssetTime = 0.0;
@@ -230,7 +253,78 @@ void Editor::BuildAssetBrowser()
 		{ { 0_px, 0_px }, { 100_pw, 100_ph }, { 0.0f, 0.0f }, 0_px, 0_px, 0_px, UIValue(AssetTreeW) },
 		assetBrowserBody
 	);
-	assetBrowserGridScroll = UI::CreateScrollArea({ { 0_px, 0_px }, { 100_pw, 100_ph } }, gridPane, true);
+
+	// Persistent search & type-filter toolbar (never destroyed while typing)
+	assetBrowserFilterBar = UI::CreatePanel(
+		{ { 0_px, 0_px }, { 100_pw, AssetFilterBarH } },
+		{ 0.12f, 0.125f, 0.15f, 1.0f },
+		gridPane
+	);
+	EditorUI::SetBorder(assetBrowserFilterBar, 1.0f, BorderSubtle, 0.0f);
+
+	assetBrowserSearchInput = UI::CreateTextInput({ { 6_px, 3_px }, { 170_px, 22_px } }, assetBrowserFilterBar, true);
+	EditorUI::SetInputValue(assetBrowserSearchInput, "", "Search assets...");
+	Registry::GetComponent<UITextInput>(assetBrowserSearchInput.Id()).onChangeName = "AB_SearchChanged";
+	UI::RegisterAction("AB_SearchChanged", []() {
+		if (!assetBrowserSearchInput.Valid() || !Registry::IsAlive(assetBrowserSearchInput.Id())) { return; }
+		assetBrowserSearchQuery = Registry::GetComponent<UITextInput>(assetBrowserSearchInput.Id()).text;
+		savedAssetGridScrollY = 0.0f;
+		assetBrowserDirty = true;
+	});
+
+	Button clearSearchBtn = UI::CreateButton({ { 180_px, 3_px }, { 22_px, 22_px } }, "x", ButtonIdle, assetBrowserFilterBar, true, true);
+	clearSearchBtn.interactable.onClickName = "AB_ClearSearch";
+	UI::RegisterAction("AB_ClearSearch", []() {
+		assetBrowserSearchQuery.Clear();
+		assetBrowserTypeFilter = AssetType::Unknown;
+		if (assetBrowserSearchInput.Valid() && Registry::IsAlive(assetBrowserSearchInput.Id()))
+		{
+			UI::SetTextInputText(assetBrowserSearchInput, "");
+		}
+		savedAssetGridScrollY = 0.0f;
+		assetBrowserDirty = true;
+	});
+
+	struct FilterDef { const char* label; AssetType type; F32 width; };
+	constexpr FilterDef kFilters[] = {
+		{ "All", AssetType::Unknown,   32.0f },
+		{ "Tex", AssetType::Texture,   34.0f },
+		{ "Aud", AssetType::Audio,     34.0f },
+		{ "Scn", AssetType::Scene,     34.0f },
+		{ "Pfb", AssetType::Prefab,    34.0f },
+		{ "Set", AssetType::Tileset,   34.0f },
+		{ "Anm", AssetType::Animation, 36.0f },
+		{ "Shd", AssetType::Shader,    34.0f },
+		{ "UI",  AssetType::UILayout,  28.0f },
+	};
+
+	assetBrowserFilterButtons.Clear();
+	F32 fx = 210.0f;
+	for (U32 fi = 0; fi < CountOf32(kFilters); ++fi)
+	{
+		const FilterDef f = kFilters[fi];
+		Button fb = UI::CreateButton(
+			{ { fx, 3_px }, { UIValue(f.width), 22_px } },
+			f.label, (f.type == assetBrowserTypeFilter) ? ButtonActive : ButtonIdle,
+			assetBrowserFilterBar, true, true
+		);
+		fb.interactable.onClickName = String(FORMAT, "AB_Filter_", fi);
+		const AssetType filterType = f.type;
+		UI::RegisterAction(fb.interactable.onClickName, [filterType]() {
+			assetBrowserTypeFilter = (assetBrowserTypeFilter == filterType && filterType != AssetType::Unknown)
+				? AssetType::Unknown
+				: filterType;
+			savedAssetGridScrollY = 0.0f;
+			assetBrowserDirty = true;
+		});
+		assetBrowserFilterButtons.Push({ f.type, fb.entity });
+		fx += f.width + 4.0f;
+	}
+
+	assetBrowserGridScroll = UI::CreateScrollArea(
+		{ { 0_px, 0_px }, { 100_pw, 100_ph }, { 0.0f, 0.0f }, UIValue(AssetFilterBarH), 0_px, 0_px, 0_px },
+		gridPane, true
+	);
 
 	// Floating drag ghost pill (follows cursor during asset drag)
 	assetDragGhostPanel = UI::CreatePanel(
@@ -518,37 +612,77 @@ void Editor::RebuildAssetBrowser()
 		gy += 40.0f;
 	}
 
-	// Collect immediate subdirectories and files in currentAbsDir
+	// Update filter chip highlight visuals
+	for (U32 fi = 0; fi < static_cast<U32>(assetBrowserFilterButtons.Size()); ++fi)
+	{
+		const bool active = (assetBrowserFilterButtons[fi].first == assetBrowserTypeFilter);
+		EditorUI::SetButtonColor(assetBrowserFilterButtons[fi].second, active ? ButtonActive : ButtonIdle);
+	}
+
+	// Collect subdirectories and files (recursive when searching or type-filtering!)
+	const bool isFiltering = !assetBrowserSearchQuery.Empty() || (assetBrowserTypeFilter != AssetType::Unknown);
 	Vector<String> subFolders;
 	Vector<AssetEntry> files;
 	if (FileSystem::IsDirectory(currentAbsDir))
 	{
-		for (const DirectoryEntry& de : FileSystem::ListDirectory(currentAbsDir))
+		if (isFiltering)
 		{
-			String fname(de.path.FilenameView());
-			if (fname.Empty() || fname.Front() == '.') { continue; }
-			if (de.isDirectory)
+			for (const DirectoryEntry& de : FileSystem::WalkDirectory(currentAbsDir))
 			{
-				subFolders.Push(Move(fname));
-			}
-			else if (de.isRegularFile)
-			{
-				String relFile = JoinRelDir(assetBrowserCurrentDir, fname);
+				if (!de.isRegularFile) { continue; }
+				String fname(de.path.FilenameView());
+				if (fname.Empty() || fname.Front() == '.') { continue; }
+				Path relToRoot = FileSystem::Relative(de.path, assetsRoot);
+				String relFile = NormalizeRelDir(relToRoot.GenericString());
+				if (!ContainsCaseInsensitive(relFile.View(), assetBrowserSearchQuery.View())) { continue; }
+
 				String vpath = "assets://" + relFile;
 				AssetId id = AssetRegistry::GetIdFromPath(vpath);
 				AssetEntry entry{};
 				if (id != InvalidAssetId && AssetRegistry::TryGet(id, entry))
 				{
+					if (assetBrowserTypeFilter != AssetType::Unknown && entry.type != assetBrowserTypeFilter) { continue; }
 					files.Push(Move(entry));
 				}
 				else
 				{
-					// Surface raw/uncataloged files too
 					entry.id = id;
 					entry.type = AssetRegistry::ClassifyExtension(de.path.ExtensionView());
+					if (assetBrowserTypeFilter != AssetType::Unknown && entry.type != assetBrowserTypeFilter) { continue; }
 					entry.assetKey = relFile;
 					entry.virtualPath = vpath;
 					files.Push(Move(entry));
+				}
+			}
+		}
+		else
+		{
+			for (const DirectoryEntry& de : FileSystem::ListDirectory(currentAbsDir))
+			{
+				String fname(de.path.FilenameView());
+				if (fname.Empty() || fname.Front() == '.') { continue; }
+				if (de.isDirectory)
+				{
+					subFolders.Push(Move(fname));
+				}
+				else if (de.isRegularFile)
+				{
+					String relFile = JoinRelDir(assetBrowserCurrentDir, fname);
+					String vpath = "assets://" + relFile;
+					AssetId id = AssetRegistry::GetIdFromPath(vpath);
+					AssetEntry entry{};
+					if (id != InvalidAssetId && AssetRegistry::TryGet(id, entry))
+					{
+						files.Push(Move(entry));
+					}
+					else
+					{
+						entry.id = id;
+						entry.type = AssetRegistry::ClassifyExtension(de.path.ExtensionView());
+						entry.assetKey = relFile;
+						entry.virtualPath = vpath;
+						files.Push(Move(entry));
+					}
 				}
 			}
 		}
@@ -1049,6 +1183,217 @@ void Editor::UpdateAssetBrowserDragDrop()
 				}
 			}
 		}
+	}
+}
+
+void Editor::HandleAssetBrowserContextMenu()
+{
+	if (!Input::OnButtonDown(ButtonCode::RightMouse)) { return; }
+	if (assetBrowserCollapsed || !ProjectManager::HasActiveProject()) { return; }
+	if (IsAssetDragActive()) { return; }
+
+	const Vector2 mousePos = Input::MousePosition();
+	if (!PointInEntityRect(assetBrowserBody, mousePos)) { return; }
+
+	// 1. Right-click on an asset card
+	for (U32 i = 0; i < static_cast<U32>(assetBrowserItemCards.Size()); ++i)
+	{
+		if (!IsEntityVisibleAtPoint(assetBrowserItemCards[i].second, mousePos)) { continue; }
+
+		const AssetEntry entry = assetBrowserItemCards[i].first;
+		Vector<ContextMenuItem> items;
+
+		if (entry.type == AssetType::Prefab && entry.id != InvalidAssetId)
+		{
+			const AssetId pfId = entry.id;
+			items.Push({ "Arm Prefab Brush", "", [pfId]() {
+				activePrefabId = pfId;
+				activeTool = EditorTool::Entity;
+				SyncRightPaletteMode();
+				RefreshButtonHighlights();
+				entityPaletteDirty = true;
+			} });
+			items.Push({ "Edit Prefab...", "", [pfId]() { OpenPrefabEditor(false, pfId); } });
+		}
+		else if (entry.type == AssetType::Scene)
+		{
+			String vp = entry.virtualPath;
+			items.Push({ "Open Scene", "", [vp]() { OpenScene(vp); } });
+		}
+		else if (entry.type == AssetType::Tileset && entry.id != InvalidAssetId)
+		{
+			const AssetId tsId = entry.id;
+			items.Push({ "Use Tileset", "", [tsId]() {
+				activeTilesetId = tsId;
+				visualBrushMode = VisualBrushMode::TilesetTile;
+				paletteDirty = true;
+			} });
+			items.Push({ "Edit Tileset...", "", [tsId]() {
+				activeTilesetId = tsId;
+				OpenTilesetEditor(false);
+			} });
+		}
+		else if (entry.type == AssetType::Animation && entry.id != InvalidAssetId)
+		{
+			const AssetId animId = entry.id;
+			items.Push({ "Edit Animator...", "", [animId]() { OpenAnimatorEditor(false, animId); } });
+		}
+		else if (entry.type == AssetType::Audio && entry.id != InvalidAssetId)
+		{
+			const AssetId audId = entry.id;
+			items.Push({ "Preview Audio", "", [audId]() {
+				if (std::shared_ptr<AudioClip> clip = Resources::Load<AudioClip>(audId))
+				{
+					Audio::Play(clip);
+				}
+			} });
+		}
+		else if (entry.type == AssetType::Texture && entry.id != InvalidAssetId)
+		{
+			const AssetId texId = entry.id;
+			items.Push({ "Use as Tile Brush", "", [texId]() {
+				if (std::shared_ptr<Texture> tex = Resources::Load<Texture>(texId))
+				{
+					activeTilesetId = InvalidAssetId;
+					visualBrushMode = VisualBrushMode::SingleTexture;
+					selectedTextureId = tex->Id();
+					paletteDirty = true;
+				}
+			} });
+		}
+		else if (entry.type == AssetType::Shader || entry.type == AssetType::UILayout)
+		{
+			String vp = entry.virtualPath;
+			items.Push({ "Open in External Editor", "", [vp]() {
+				Path p = FileIO::ResolvePath(vp);
+				if (!p.Empty()) { Platform::OpenPathInExplorer(p); }
+			} });
+		}
+
+		if (!items.Empty()) { items.Push(ContextMenuItem::Separator()); }
+
+		String vpath = entry.virtualPath;
+		items.Push({ "Copy Virtual Path", "", [vpath]() {
+			Platform::SetClipboardText(vpath.View());
+			SetStatusToast("Copied '" + vpath + "' to clipboard.", false, 2.5);
+		} });
+		items.Push({ "Show in Explorer", "", [vpath]() {
+			Path p = FileIO::ResolvePath(vpath);
+			if (!p.Empty()) { Platform::OpenPathInExplorer(p); }
+		} });
+
+		items.Push(ContextMenuItem::Separator());
+		items.Push({ "Delete Asset", "", [vpath]() {
+			if (FileIO::DeleteFile(vpath))
+			{
+				AssetRegistry::Refresh();
+				assetBrowserDirty = true;
+				paletteDirty = true;
+				entityPaletteDirty = true;
+				SetStatusToast("Deleted '" + vpath + "'.");
+			}
+			else
+			{
+				SetStatusToast("Failed to delete '" + vpath + "'.", true);
+			}
+		}, false, true, false });
+
+		OpenContextMenu(mousePos, Move(items));
+		return;
+	}
+
+	// 2. Right-click on a folder in tree or grid
+	for (U32 i = 0; i < static_cast<U32>(assetBrowserFolderTargets.Size()); ++i)
+	{
+		if (!IsEntityVisibleAtPoint(assetBrowserFolderTargets[i].second, mousePos)) { continue; }
+
+		const String targetRel = assetBrowserFolderTargets[i].first;
+		Vector<ContextMenuItem> items;
+
+		items.Push({ "Open Folder", "", [targetRel]() {
+			assetBrowserCurrentDir = targetRel;
+			assetBrowserCreatingFolder = false;
+			savedAssetGridScrollY = 0.0f;
+			assetBrowserDirty = true;
+		} });
+		items.Push({ "+ New Subfolder", "", [targetRel]() {
+			assetBrowserCurrentDir = targetRel;
+			assetBrowserCreatingFolder = true;
+			savedAssetGridScrollY = 0.0f;
+			assetBrowserDirty = true;
+		} });
+		items.Push({ "Show in Explorer", "", [targetRel]() {
+			const Path root = FileIO::ResolvePath("assets://");
+			Path abs = targetRel.Empty() ? root : (root / targetRel);
+			if (!abs.Empty()) { Platform::OpenPathInExplorer(abs); }
+		} });
+
+		if (!targetRel.Empty())
+		{
+			items.Push(ContextMenuItem::Separator());
+			items.Push({ "Delete Empty Folder", "", [targetRel]() {
+				const Path root = FileIO::ResolvePath("assets://");
+				Path abs = root / targetRel;
+				if (!FileSystem::ListDirectory(abs).Empty())
+				{
+					SetStatusToast("Folder is not empty.", true);
+					return;
+				}
+				if (FileSystem::Remove(abs))
+				{
+					if (assetBrowserCurrentDir == targetRel)
+					{
+						assetBrowserCurrentDir = ParentRelDir(targetRel);
+					}
+					AssetRegistry::Refresh();
+					assetBrowserDirty = true;
+					SetStatusToast("Deleted folder '" + targetRel + "'.");
+				}
+				else
+				{
+					SetStatusToast("Failed to delete folder.", true);
+				}
+			}, false, true, false });
+		}
+
+		OpenContextMenu(mousePos, Move(items));
+		return;
+	}
+
+	// 3. Right-click on empty grid space
+	if (PointInEntityRect(assetBrowserGridScroll.viewport, mousePos))
+	{
+		Vector<ContextMenuItem> items;
+		items.Push({ "+ New Folder", "", []() {
+			assetBrowserCreatingFolder = true;
+			assetBrowserDirty = true;
+		} });
+		items.Push({ "Refresh Assets", "", []() {
+			AssetRegistry::Refresh();
+			assetBrowserDirty = true;
+			paletteDirty = true;
+		} });
+		items.Push({ "Show Folder in Explorer", "", []() {
+			const Path root = FileIO::ResolvePath("assets://");
+			Path abs = assetBrowserCurrentDir.Empty() ? root : (root / assetBrowserCurrentDir);
+			if (!abs.Empty()) { Platform::OpenPathInExplorer(abs); }
+		} });
+
+		if (!assetBrowserSearchQuery.Empty() || assetBrowserTypeFilter != AssetType::Unknown)
+		{
+			items.Push(ContextMenuItem::Separator());
+			items.Push({ "Clear Search & Filter", "", []() {
+				assetBrowserSearchQuery.Clear();
+				assetBrowserTypeFilter = AssetType::Unknown;
+				if (assetBrowserSearchInput.Valid() && Registry::IsAlive(assetBrowserSearchInput.Id()))
+				{
+					UI::SetTextInputText(assetBrowserSearchInput, "");
+				}
+				assetBrowserDirty = true;
+			} });
+		}
+
+		OpenContextMenu(mousePos, Move(items));
 	}
 }
 

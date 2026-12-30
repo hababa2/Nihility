@@ -103,6 +103,27 @@ public:
 	static void RegisterAssetDropTarget(Entity targetEntity, AssetType acceptedType, Function<void(const AssetEntry&)> onDrop);
 	static bool IsAssetDragActive();
 
+	struct ContextMenuItem
+	{
+		String label;
+		String shortcut;
+		Function<void()> action;
+		bool isSeparator = false;
+		bool isDanger = false;
+		bool disabled = false;
+
+		static ContextMenuItem Separator()
+		{
+			ContextMenuItem item{};
+			item.isSeparator = true;
+			return item;
+		}
+	};
+
+	static void OpenContextMenu(const Vector2& screenPos, Vector<ContextMenuItem> items);
+	static void CloseContextMenu();
+	static bool IsContextMenuOpen();
+
 private:
 	static void Initialize();
 	static void Shutdown();
@@ -118,6 +139,7 @@ private:
 	static void BuildAssetBrowser();
 	static void RebuildAssetBrowser();
 	static void UpdateAssetBrowserDragDrop();
+	static void HandleAssetBrowserContextMenu();
 	static void BuildStatusBar();
 	static void RebuildHierarchyWindow();
 
@@ -196,6 +218,8 @@ private:
 	static void BuildDropOverlay();
 	static DropZone HitTestDropZone(const Vector2& clientPos, Entity& outTargetEntity);
 	static void UpdateDropHighlight();
+	static void UpdateContextMenu();
+	static void HandlePanelContextMenus();
 
 	static void HandleViewportInput();
 	static void HandleShortcuts();
@@ -296,6 +320,11 @@ private:
 	static Entity assetBrowserPanel;
 	static Entity assetBrowserHeader;
 	static Entity assetBrowserBody;
+	static Entity assetBrowserFilterBar;
+	static Entity assetBrowserSearchInput;
+	static Vector<std::pair<AssetType, Entity>> assetBrowserFilterButtons;
+	static String assetBrowserSearchQuery;
+	static AssetType assetBrowserTypeFilter;
 	static ScrollAreaEntities assetBrowserTreeScroll;
 	static ScrollAreaEntities assetBrowserGridScroll;
 	static bool assetBrowserCollapsed;
@@ -519,6 +548,11 @@ private:
 	static F64 toastExpireTime;
 	static Path pendingExportDir;
 	static Path lastExportedPackageDir;
+
+	static Entity contextMenuPanel;
+	static bool contextMenuOpen;
+	static bool contextMenuOpenedThisFrame;
+	static Vector<std::pair<AssetId, Entity>> prefabRowEntities;
 
 	STATIC_CLASS(Editor);
 };

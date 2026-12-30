@@ -332,6 +332,10 @@ Entity Editor::postProcessScrollViewport{};
 
 Entity Editor::inputMapBackdrop;
 Entity Editor::inputMapCard;
+Entity Editor::contextMenuPanel;
+bool Editor::contextMenuOpen = false;
+bool Editor::contextMenuOpenedThisFrame = false;
+Vector<std::pair<AssetId, Entity>> Editor::prefabRowEntities{};
 bool Editor::inputMapModalDirty = false;
 F32 Editor::savedInputMapScrollY = 0.0f;
 Entity Editor::inputMapScrollViewport{};
@@ -672,6 +676,11 @@ void Editor::BuildEditorShell()
 
 	inputMapBackdrop = UI::CreatePanel({ { 0_px, 0_px }, { 100_vw, 100_vh } }, { 0.0f, 0.0f, 0.0f, 0.66f }, editorRoot);
 	inputMapBackdrop.AddComponent<UIHidden>();
+
+	contextMenuPanel = UI::CreatePanel({ { 0_px, 0_px }, { 216_px, 100_px } }, ColSurfaceAlt, editorRoot);
+	SetPanelBorder(contextMenuPanel, 1.0f, ColBorderSubtle, 5.0f);
+	Registry::GetComponent<UIRect>(contextMenuPanel.Id()).zIndex = 2000;
+	contextMenuPanel.AddComponent<UIHidden>();
 
 	sceneBrowserBackdrop = UI::CreatePanel({ { 0_px, 0_px }, { 100_vw, 100_vh } }, { 0.0f, 0.0f, 0.0f, 0.66f }, editorRoot);
 	sceneBrowserBackdrop.AddComponent<UIHidden>();
@@ -1593,6 +1602,142 @@ void Editor::SetStatusToast(const String& message, bool isError, F64 durationSec
 	UpdateStatusText();
 }
 
+void Editor::OpenContextMenu(const Vector2& screenPos, Vector<ContextMenuItem> items)
+{
+	if (!contextMenuPanel.Valid() || !Registry::IsAlive(contextMenuPanel.Id())) { return; }
+	if (items.Empty()) { CloseContextMenu(); return; }
+
+	UI::DestroyChildren(contextMenuPanel);
+
+	constexpr F32 MenuW = 216.0f;
+	constexpr F32 Pad = 5.0f;
+	constexpr F32 RowH = 26.0f;
+	constexpr F32 SepH = 9.0f;
+
+	F32 totalH = Pad * 2.0f;
+	for (const ContextMenuItem& it : items)
+	{
+		totalH += it.isSeparator ? SepH : RowH;
+	}
+
+	const Vector2 winSize = UI::WindowSize();
+	const F32 mx = Math::Clamp(screenPos.x, 4.0f, Math::Max(4.0f, winSize.x - MenuW - 4.0f));
+	const F32 my = Math::Clamp(screenPos.y, 4.0f, Math::Max(4.0f, winSize.y - totalH - 4.0f));
+
+	UIRect& menuRect = Registry::GetComponent<UIRect>(contextMenuPanel.Id());
+	menuRect.pos = { UIValue(mx), UIValue(my) };
+	menuRect.size = { UIValue(MenuW), UIValue(totalH) };
+	menuRect.zIndex = 2000;
+
+	F32 y = Pad;
+	for (U32 i = 0; i < static_cast<U32>(items.Size()); ++i)
+	{
+		ContextMenuItem& item = items[i];
+		if (item.isSeparator)
+		{
+			Entity sep = UI::CreatePanel({ { Pad + 4.0f, y + 4.0f }, { MenuW - (Pad + 4.0f) * 2.0f, 1_px } }, ColBorderSubtle, contextMenuPanel);
+			sep.AddComponent<UIIgnoreHitTest>();
+			y += SepH;
+			continue;
+		}
+
+		const Color bgCol = item.isDanger ? Color{ 0.28f, 0.16f, 0.18f, 1.0f } : ColSurfaceAlt;
+		const Color txtCol = item.disabled ? ColTextMuted : (item.isDanger ? Color{ 0.98f, 0.56f, 0.56f, 1.0f } : ColTextPrimary);
+
+		Button btn = UI::CreateButton(
+			{ { Pad, y }, { MenuW - Pad * 2.0f, RowH - 2.0f } },
+			"", bgCol, contextMenuPanel, !item.disabled, true
+		);
+		SetPanelBorder(btn.entity, 0.0f, ColBorderSubtle, 3.0f);
+
+		const F32 shortcutW = item.shortcut.Empty() ? 0.0f : 56.0f;
+		Entity lbl = UI::CreateText(
+			{ { 8_px, 0_px }, { MenuW - Pad * 2.0f - 14.0f - shortcutW, RowH - 2.0f } },
+			item.label, 12_px, false, true, txtCol, btn.entity
+		);
+		lbl.GetComponent<UIText>().verticalCenter = true;
+		lbl.AddComponent<UIIgnoreHitTest>();
+
+		if (!item.shortcut.Empty())
+		{
+			Entity sc = UI::CreateText(
+				{ { MenuW - Pad * 2.0f - shortcutW - 6.0f, 0_px }, { shortcutW, RowH - 2.0f } },
+				item.shortcut, 10_px, false, true, ColTextMuted, btn.entity
+			);
+			sc.GetComponent<UIText>().verticalCenter = true;
+			sc.GetComponent<UIText>().alignment = TextAlignment::Right;
+			sc.AddComponent<UIIgnoreHitTest>();
+		}
+
+		if (!item.disabled && item.action)
+		{
+			btn.interactable.onClickName = String(FORMAT, "Editor_CtxItem_", i);
+			std::shared_ptr<Function<void()>> act = std::make_shared<Function<void()>>(Move(item.action));
+			UI::RegisterAction(btn.interactable.onClickName, [act]() {
+				CloseContextMenu();
+				if (*act) { (*act)(); }
+			});
+		}
+
+		y += RowH;
+	}
+
+	EditorUI::MarkNoSerialization(contextMenuPanel);
+	SetEntityHidden(contextMenuPanel, false);
+	UI::BringWindowToFront(contextMenuPanel.Id());
+	contextMenuOpen = true;
+	contextMenuOpenedThisFrame = true;
+}
+
+void Editor::CloseContextMenu()
+{
+	if (!contextMenuOpen) { return; }
+	contextMenuOpen = false;
+	contextMenuOpenedThisFrame = false;
+	if (contextMenuPanel.Valid() && Registry::IsAlive(contextMenuPanel.Id()))
+	{
+		SetEntityHidden(contextMenuPanel, true);
+		UI::DestroyChildren(contextMenuPanel);
+	}
+}
+
+bool Editor::IsContextMenuOpen()
+{
+	return contextMenuOpen;
+}
+
+void Editor::UpdateContextMenu()
+{
+	if (!contextMenuOpen) { return; }
+	if (contextMenuOpenedThisFrame)
+	{
+		contextMenuOpenedThisFrame = false;
+		return;
+	}
+
+	if (Input::OnButtonDown(ButtonCode::LeftMouse) ||
+		Input::OnButtonDown(ButtonCode::RightMouse) ||
+		Input::OnButtonDown(ButtonCode::MiddleMouse))
+	{
+		if (contextMenuPanel.Valid() && Registry::IsAlive(contextMenuPanel.Id()) &&
+			Registry::HasComponent<UIRect>(contextMenuPanel.Id()))
+		{
+			const Vector2 m = Input::MousePosition();
+			const Vector2 p = UI::GetAbsoluteUIPosition(contextMenuPanel.Id());
+			const Vector2 sz = Registry::GetComponent<UIRect>(contextMenuPanel.Id()).resolvedSize;
+			const bool inside = (m.x >= p.x && m.x <= (p.x + sz.x) && m.y >= p.y && m.y <= (p.y + sz.y));
+			if (!inside)
+			{
+				CloseContextMenu();
+			}
+		}
+		else
+		{
+			CloseContextMenu();
+		}
+	}
+}
+
 void Editor::OnProjectOpened()
 {
 	lastExportedPackageDir.Clear();
@@ -1709,6 +1854,7 @@ void Editor::OnProjectClosed()
 	SetEntityHidden(postProcessBackdrop, true);
 	SetEntityHidden(inputMapBackdrop, true);
 	SetEntityHidden(sceneBrowserBackdrop, true);
+	CloseContextMenu();
 	animatorEditorDirty = false;
 	postProcessModalDirty = false;
 	inputMapModalDirty = false;
@@ -1823,11 +1969,14 @@ void Editor::Update()
 
 	if (SceneManager::CurrentState() == EngineState::Editor)
 	{
+		UpdateContextMenu();
 		UpdateAssetBrowserDragDrop();
 		if (hierarchyTabActive)
 		{
 			UpdateHierarchyDragDrop();
 		}
+		HandlePanelContextMenus();
+		HandleAssetBrowserContextMenu();
 		HandleShortcuts();
 		if (isPreviewViewport)
 		{
@@ -1836,7 +1985,7 @@ void Editor::Update()
 			draggingEntity = false;
 			hasHoveredTile = false;
 		}
-		else if (!IsAssetDragActive())
+		else if (!IsAssetDragActive() && !contextMenuOpen)
 		{
 			HandleViewportInput();
 			SubmitEditorLightGizmos();
@@ -1894,6 +2043,11 @@ void Editor::HandleShortcuts()
 		if (Input::IsRebindCaptureActive())
 		{
 			Input::CancelRebindCapture();
+			return;
+		}
+		if (contextMenuOpen)
+		{
+			CloseContextMenu();
 			return;
 		}
 		if (modalOpen)
@@ -2944,6 +3098,7 @@ void Editor::Play()
 	SetEntityHidden(postProcessBackdrop, true);
 	SetEntityHidden(inputMapBackdrop, true);
 	SetEntityHidden(sceneBrowserBackdrop, true);
+	CloseContextMenu();
 	if (Input::IsRebindCaptureActive()) { Input::CancelRebindCapture(); }
 	Tilemap::SetShowCollision(false);
 
