@@ -1,7 +1,6 @@
 #include "Logger.hpp"
 
 #include "File.hpp"
-#include "DevConsole.hpp"
 
 #include "Platform/WindowsInclude.hpp"
 #include "Platform/Memory.hpp"
@@ -12,6 +11,12 @@ U64 Logger::bufferOffset{ 0 };
 U64 Logger::fileOffset{ 0 };
 
 SpinLock Logger::lock;
+Logger::LogSink Logger::logSink{ nullptr };
+
+void Logger::SetLogSink(LogSink sink)
+{
+	logSink = sink;
+}
 
 bool Logger::Initialize()
 {
@@ -51,7 +56,9 @@ void Logger::Log(const String& msg)
 		WriteConsoleA(hConsole, msg.CStr(), (UL32)msg.Size(), &written, NULL);
 	}
 
-	// Strip ANSI escape sequences and forward to DevConsole
+	if (!logSink) { return; }
+
+	// Strip ANSI escape sequences and forward to registered log sink
 	String clean;
 	clean.Reserve(msg.Size());
 	const C* p = msg.CStr();
@@ -67,13 +74,13 @@ void Logger::Log(const String& msg)
 		clean.Push(p[i]);
 	}
 
-	ConsoleLogLevel level = ConsoleLogLevel::Info;
+	U8 level = 2; // Info
 	StringView sv = clean.View();
-	if (sv.StartsWith("[TRACE]:"))      { level = ConsoleLogLevel::Trace; }
-	else if (sv.StartsWith("[DEBUG]:")) { level = ConsoleLogLevel::Debug; }
-	else if (sv.StartsWith("[WARN]:"))  { level = ConsoleLogLevel::Warn; }
-	else if (sv.StartsWith("[ERROR]:")) { level = ConsoleLogLevel::Error; }
-	else if (sv.StartsWith("[FATAL]:")) { level = ConsoleLogLevel::Fatal; }
+	if (sv.StartsWith("[TRACE]:"))      { level = 0; }
+	else if (sv.StartsWith("[DEBUG]:")) { level = 1; }
+	else if (sv.StartsWith("[WARN]:"))  { level = 3; }
+	else if (sv.StartsWith("[ERROR]:")) { level = 4; }
+	else if (sv.StartsWith("[FATAL]:")) { level = 5; }
 
-	DevConsole::PushLog(level, sv);
+	logSink(level, sv);
 }

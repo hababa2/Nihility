@@ -1,17 +1,15 @@
 #include "Components.hpp"
 
 #include "Registry.hpp"
+#include "Resources/AssetRegistry.hpp"
 
 void CameraTarget::RemapEntities(const EntityRemapper& remapper)
 {
 	targetEntity = remapper.Remap(targetEntity);
 }
 
-namespace
-{
-	constexpr U32 PlayerControllerMagicV2 = 0x50435632u; // "PCV2"
-	constexpr U32 PlayerControllerVersion = 2u;
-}
+static constexpr U32 PlayerControllerMagicV2 = 0x50435632u; // "PCV2"
+static constexpr U32 PlayerControllerVersion = 2u;
 
 void PlayerController::ResetRuntimeState()
 {
@@ -397,4 +395,29 @@ void PrefabInstance::Deserialize(DataReader& reader)
 	ReadVec(overriddenFields);
 	ReadVec(removedComponents);
 	ReadVec(addedComponents);
+}
+
+void UILayoutComponent::Serialize(DataWriter& writer) const
+{
+	String pathToWrite = layoutPath;
+	if (layoutId != InvalidAssetId)
+	{
+		String vPath = AssetRegistry::GetVirtualPath(layoutId);
+		if (!vPath.Empty()) { pathToWrite = Move(vPath); }
+	}
+	writer.Write(layoutId);
+	writer.Write(pathToWrite);
+	writer.Write(visible);
+	writer.Write(loadInEditor);
+	writer.Write(zOrderOffset);
+}
+
+void UILayoutComponent::Deserialize(DataReader& reader)
+{
+	*this = UILayoutComponent{};
+	reader.Read(layoutId);
+	reader.Read(layoutPath);
+	reader.Read(visible);
+	reader.Read(loadInEditor);
+	reader.Read(zOrderOffset);
 }

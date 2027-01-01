@@ -65,6 +65,9 @@ public:
 #endif
 	}
 
+	using LogSink = void(*)(U8 level, StringView message);
+	static void SetLogSink(LogSink sink);
+
 private:
 	static constexpr bool HasFormatPlaceholder(StringView sv) noexcept
 	{
@@ -130,6 +133,7 @@ private:
 	static U64 fileOffset;
 
 	static SpinLock lock;
+	static LogSink logSink;
 
 	friend class Nihility;
 

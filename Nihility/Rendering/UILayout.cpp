@@ -5,9 +5,10 @@
 #include "Platform/Input.hpp"
 #include "Core/Time.hpp"
 #include "Core/Settings.hpp"
-#include "Core/DevConsole.hpp"
+#include "Systems/DevConsole.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Resources/Font.hpp"
+#include "Resources/Scene.hpp"
 #include "Rendering/VulkanInclude.hpp"
 #include "vma/vk_mem_alloc.h"
 #include "enkiTS/TaskScheduler.h"
@@ -31,44 +32,65 @@ void UI::ResolveUnits()
 	const std::shared_ptr<Font>& defaultFont = UI::font;
 	const Font* defaultFontPtr = defaultFont.get();
 
-	auto ResolveEntityLayout = [&](auto& self, U32 id, Vector2 parentSize, Vector2 viewport, F32 parentFontSize, bool parentHidden, bool parentHitTestInvisible) -> void {
+	auto ResolveEntityLayout = [&](auto& self, U32 id, Vector2 parentSize, Vector2 viewport, F32 parentFontSize, bool parentHidden, bool parentHitTestInvisible, Vector2 parentScale) -> void {
 		F32 currentFontSize = parentFontSize;
 
 		bool isHidden = parentHidden || hiddenSet.Has(id);
 		bool isHitTestInvisible = parentHitTestInvisible || ignoreHitSet.Has(id);
+
+		const bool hasRect = rectSet.Has(id);
+		const Vector2 effScale = hasRect ? (parentScale * rectSet.Get(id).layoutScale) : parentScale;
+		const F32 fontScale = (Math::Abs(effScale.x) + Math::Abs(effScale.y)) * 0.5f;
 
 		const bool hasText = textSet.Has(id);
 		if (hasText)
 		{
 			UIText& text = textSet.Get(id);
 			text.resolvedFontSize = UI::ResolveUIValue(text.fontSize, parentSize.y, parentSize, viewport, dpi, parentFontSize);
+			if (Math::Abs(fontScale - 1.0f) > 1e-4f)
+			{
+				text.resolvedFontSize = Math::Max(1.0f, text.resolvedFontSize * fontScale);
+			}
 			currentFontSize = text.resolvedFontSize;
 		}
 
 		Vector2 containerSize = { 0.0f, 0.0f };
-		const bool hasRect = rectSet.Has(id);
 		if (hasRect)
 		{
 			UIRect& rect = rectSet.Get(id);
 
 			rect.cascadedHidden = isHidden;
 			rect.cascadedHitTestInvisible = isHitTestInvisible;
+			rect.cascadedScale = effScale;
 
-			F32 marginTop = ResolveUIValue(rect.marginTop, parentSize.y, parentSize, viewport, dpi, currentFontSize);
-			F32 marginRight = ResolveUIValue(rect.marginRight, parentSize.x, parentSize, viewport, dpi, currentFontSize);
-			F32 marginBottom = ResolveUIValue(rect.marginBottom, parentSize.y, parentSize, viewport, dpi, currentFontSize);
-			F32 marginLeft = ResolveUIValue(rect.marginLeft, parentSize.x, parentSize, viewport, dpi, currentFontSize);
+			auto ScaleForUnit = [](UIUnit u, F32 s) -> F32 {
+				return (u == UIUnit::ParentWidth || u == UIUnit::ParentHeight) ? 1.0f : s;
+			};
+
+			const F32 sxPos = ScaleForUnit(rect.pos.x.unit, parentScale.x);
+			const F32 syPos = ScaleForUnit(rect.pos.y.unit, parentScale.y);
+			const F32 sxSize = (rect.size.x.unit == UIUnit::ParentWidth || rect.size.x.unit == UIUnit::ParentHeight)
+				? rect.layoutScale.x
+				: effScale.x;
+			const F32 sySize = (rect.size.y.unit == UIUnit::ParentWidth || rect.size.y.unit == UIUnit::ParentHeight)
+				? rect.layoutScale.y
+				: effScale.y;
+
+			F32 marginTop = ResolveUIValue(rect.marginTop, parentSize.y, parentSize, viewport, dpi, currentFontSize) * ScaleForUnit(rect.marginTop.unit, parentScale.y);
+			F32 marginRight = ResolveUIValue(rect.marginRight, parentSize.x, parentSize, viewport, dpi, currentFontSize) * ScaleForUnit(rect.marginRight.unit, parentScale.x);
+			F32 marginBottom = ResolveUIValue(rect.marginBottom, parentSize.y, parentSize, viewport, dpi, currentFontSize) * ScaleForUnit(rect.marginBottom.unit, parentScale.y);
+			F32 marginLeft = ResolveUIValue(rect.marginLeft, parentSize.x, parentSize, viewport, dpi, currentFontSize) * ScaleForUnit(rect.marginLeft.unit, parentScale.x);
 
 			Vector2 effectiveParentSize = {
 				Math::Max(0.0f, parentSize.x - (marginLeft + marginRight)),
 				Math::Max(0.0f, parentSize.y - (marginTop + marginBottom))
 			};
 
-			rect.resolvedSize.x = Math::Max(0.0f, ResolveUIValue(rect.size.x, effectiveParentSize.x, parentSize, viewport, dpi, currentFontSize) - marginLeft - marginRight);
-			rect.resolvedSize.y = Math::Max(0.0f, ResolveUIValue(rect.size.y, effectiveParentSize.y, parentSize, viewport, dpi, currentFontSize) - marginTop - marginBottom);
+			rect.resolvedSize.x = Math::Max(0.0f, ResolveUIValue(rect.size.x, effectiveParentSize.x, parentSize, viewport, dpi, currentFontSize) * Math::Abs(sxSize) - marginLeft - marginRight);
+			rect.resolvedSize.y = Math::Max(0.0f, ResolveUIValue(rect.size.y, effectiveParentSize.y, parentSize, viewport, dpi, currentFontSize) * Math::Abs(sySize) - marginTop - marginBottom);
 
-			rect.resolvedPos.x = ResolveUIValue(rect.pos.x, effectiveParentSize.x, parentSize, viewport, dpi, currentFontSize) + marginLeft;
-			rect.resolvedPos.y = ResolveUIValue(rect.pos.y, effectiveParentSize.y, parentSize, viewport, dpi, currentFontSize) + marginTop;
+			rect.resolvedPos.x = ResolveUIValue(rect.pos.x, effectiveParentSize.x, parentSize, viewport, dpi, currentFontSize) * sxPos + marginLeft;
+			rect.resolvedPos.y = ResolveUIValue(rect.pos.y, effectiveParentSize.y, parentSize, viewport, dpi, currentFontSize) * syPos + marginTop;
 
 			containerSize = rect.resolvedSize;
 			parentSize = rect.resolvedSize;
@@ -161,7 +183,7 @@ void UI::ResolveUnits()
 			{
 				if (child.Valid() && Registry::IsAlive(child.Id()))
 				{
-					self(self, child.Id(), childParentSize, viewport, currentFontSize, isHidden, isHitTestInvisible);
+					self(self, child.Id(), childParentSize, viewport, currentFontSize, isHidden, isHitTestInvisible, effScale);
 				}
 			}
 
@@ -242,7 +264,7 @@ void UI::ResolveUnits()
 		}
 		else
 		{
-			ResolveEntityLayout(ResolveEntityLayout, id, windowViewport, windowViewport, RootFontSize, false, false);
+			ResolveEntityLayout(ResolveEntityLayout, id, windowViewport, windowViewport, RootFontSize, false, false, { 1.0f, 1.0f });
 		}
 	}
 
@@ -259,7 +281,7 @@ void UI::ResolveUnits()
 
 		for (U32 id : gameRoots)
 		{
-			ResolveEntityLayout(ResolveEntityLayout, id, gameVpSize, gameVpSize, RootFontSize, !hasViewport, !hasViewport);
+			ResolveEntityLayout(ResolveEntityLayout, id, gameVpSize, gameVpSize, RootFontSize, !hasViewport, !hasViewport, { 1.0f, 1.0f });
 		}
 	}
 
@@ -284,7 +306,7 @@ void UI::UpdateCachedTransforms()
 		hasGameViewport = Nihility::EditorHooks().getViewportRect(gameVpOrigin, gameVpSize);
 	}
 
-	auto Propagate = [&](auto& self, U32 id, const Vector2& parentAbsPos, const Vector2& parentSize, F32 minX, F32 minY, F32 maxX, F32 maxY) -> void {
+	auto Propagate = [&](auto& self, U32 id, const Vector2& parentAbsPos, const Vector2& parentSize, F32 minX, F32 minY, F32 maxX, F32 maxY, F32 parentRot, const Vector2& parentPivot) -> void {
 		UIRect& rect = rectSet.Get(id);
 		if (rect.cascadedHidden)
 		{
@@ -294,6 +316,11 @@ void UI::UpdateCachedTransforms()
 
 		const Vector2 absPos = parentAbsPos + parentSize * rect.anchor + rect.resolvedPos;
 		rect.cachedAbsPos = absPos;
+
+		const F32 effRot = parentRot + rect.layoutRotation;
+		const Vector2 effPivot = (Math::Abs(rect.layoutRotation) > 1e-4f) ? (absPos + rect.resolvedSize * 0.5f) : parentPivot;
+		rect.cascadedRotation = effRot;
+		rect.cascadedPivot = effPivot;
 
 		if (clipSet.Has(id))
 		{
@@ -323,7 +350,7 @@ void UI::UpdateCachedTransforms()
 				const U32 childId = child.Id();
 				if (child.Valid() && rectSet.Has(childId) && Registry::IsAlive(childId))
 				{
-					self(self, childId, absPos, rect.resolvedSize, minX, minY, maxX, maxY);
+					self(self, childId, absPos, rect.resolvedSize, minX, minY, maxX, maxY, effRot, effPivot);
 				}
 			}
 		}
@@ -356,11 +383,11 @@ void UI::UpdateCachedTransforms()
 			const F32 minY = Math::Max(0.0f, gameVpOrigin.y);
 			const F32 maxX = Math::Min(winSize.x, gameVpOrigin.x + gameVpSize.x);
 			const F32 maxY = Math::Min(winSize.y, gameVpOrigin.y + gameVpSize.y);
-			Propagate(Propagate, id, gameVpOrigin, gameVpSize, minX, minY, maxX, maxY);
+			Propagate(Propagate, id, gameVpOrigin, gameVpSize, minX, minY, maxX, maxY, 0.0f, { 0.0f, 0.0f });
 		}
 		else
 		{
-			Propagate(Propagate, id, { 0.0f, 0.0f }, winSize, 0.0f, 0.0f, winSize.x, winSize.y);
+			Propagate(Propagate, id, { 0.0f, 0.0f }, winSize, 0.0f, 0.0f, winSize.x, winSize.y, 0.0f, { 0.0f, 0.0f });
 		}
 	}
 }
@@ -382,6 +409,7 @@ void UI::UpdateInput()
 	SparseSet<UIRect>& rectSet = Registry::GetSet<UIRect>();
 	SparseSet<UIEditorElement>& editorElemSet = Registry::GetSet<UIEditorElement>();
 	const bool inEditor = Nihility::IsEditorMode();
+	const bool ignoreGameUIInput = inEditor && SceneManager::CurrentState() == EngineState::Editor;
 	static constexpr U32 GameUIBaseZ = 20;
 
 	struct HitCandidate
@@ -401,6 +429,9 @@ void UI::UpdateInput()
 		const Scissor& scissor = rect.cachedScissor;
 		if (scissor.extent.x == 0 || scissor.extent.y == 0) { continue; }
 
+		const U32 id = rectEntities[i];
+		if (ignoreGameUIInput && !editorElemSet.Has(id)) { continue; }
+
 		const Vector2& pos = rect.cachedAbsPos;
 		if (mousePos.x < pos.x || mousePos.x > pos.x + rect.resolvedSize.x ||
 			mousePos.y < pos.y || mousePos.y > pos.y + rect.resolvedSize.y)
@@ -413,7 +444,6 @@ void UI::UpdateInput()
 			continue;
 		}
 
-		const U32 id = rectEntities[i];
 		const U32 z = rect.zIndex + ((inEditor && !editorElemSet.Has(id)) ? GameUIBaseZ : 0u);
 		hits.Push({ z, id });
 	}
@@ -478,6 +508,10 @@ void UI::UpdateInput()
 	ComponentView<UISlider> sliderView = Registry::View<UISlider>();
 	for (U32 i = 0; i < sliderView.Size(); ++i) { ProcessSlider(sliderView.GetEntity(i)); }
 
+	ComponentView<UIColorPicker> colorPickerView = Registry::View<UIColorPicker>();
+	for (U32 i = 0; i < colorPickerView.Size(); ++i) { ProcessColorPicker(colorPickerView.GetEntity(i)); }
+	UpdateColorPickerPopup();
+
 	UpdateNavigation();
 
 	if (Input::OnButtonUp(ButtonCode::LeftMouse))
@@ -488,64 +522,55 @@ void UI::UpdateInput()
 	if (!cursorChanged) { Platform::SetCursorType(CursorType::Arrow); }
 }
 
-namespace
+static bool IsNavigableWidget(U32 id)
 {
-	bool IsNavigableWidget(U32 id)
-	{
-		if (!Registry::IsAlive(id) || !Registry::HasComponent<UIRect>(id)) { return false; }
-		const UIRect& rect = Registry::GetComponent<UIRect>(id);
-		if (rect.cascadedHidden || rect.cascadedHitTestInvisible) { return false; }
-		if (rect.resolvedSize.x <= 1.0f || rect.resolvedSize.y <= 1.0f) { return false; }
+	if (!Registry::IsAlive(id) || !Registry::HasComponent<UIRect>(id)) { return false; }
+	const UIRect& rect = Registry::GetComponent<UIRect>(id);
+	if (rect.cascadedHidden || rect.cascadedHitTestInvisible) { return false; }
+	if (rect.resolvedSize.x <= 1.0f || rect.resolvedSize.y <= 1.0f) { return false; }
 
-		return Registry::HasComponent<UIInteractable>(id) ||
-			Registry::HasComponent<UICheckbox>(id) ||
-			Registry::HasComponent<UISlider>(id) ||
-			Registry::HasComponent<UITextInput>(id);
-	}
-
-	bool IsAncestorOf(U32 potentialAncestor, U32 nodeId)
-	{
-		U32 cur = nodeId;
-		SparseSet<UIHierarchy>& hierSet = Registry::GetSet<UIHierarchy>();
-		U32 guard = 0;
-		while (cur != U32_MAX && guard < 64u)
-		{
-			if (cur == potentialAncestor) { return true; }
-			if (!hierSet.Has(cur)) { break; }
-			cur = hierSet.Get(cur).parent.Id();
-			++guard;
-		}
-		return false;
-	}
-
-	bool IsPointOccludedForNav(U32 targetId, const Vector2& pt, U32 targetZ)
-	{
-		ComponentView<UIPanel> panelView = Registry::View<UIPanel>();
-		for (U32 i = 0; i < panelView.Size(); ++i)
-		{
-			const U32 pid = panelView.GetEntity(i);
-			if (pid == targetId || !Registry::HasComponent<UIRect>(pid)) { continue; }
-			const UIRect& pr = Registry::GetComponent<UIRect>(pid);
-			if (pr.cascadedHidden || pr.cascadedHitTestInvisible || pr.zIndex <= targetZ) { continue; }
-			if (IsAncestorOf(pid, targetId)) { continue; }
-
-			const Vector2 pPos = UI::GetAbsoluteUIPosition(pid);
-			if (pt.x >= pPos.x && pt.x <= pPos.x + pr.resolvedSize.x &&
-				pt.y >= pPos.y && pt.y <= pPos.y + pr.resolvedSize.y)
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	bool IsShiftKeyDown()
-	{
-		return Input::ButtonDown(ButtonCode::Shift) ||
-			Input::ButtonDown(ButtonCode::LShift) ||
-			Input::ButtonDown(ButtonCode::RShift);
-	}
+	return Registry::HasComponent<UIInteractable>(id) ||
+		Registry::HasComponent<UICheckbox>(id) ||
+		Registry::HasComponent<UISlider>(id) ||
+		Registry::HasComponent<UITextInput>(id);
 }
+
+static bool IsAncestorOf(U32 potentialAncestor, U32 nodeId)
+{
+	U32 cur = nodeId;
+	SparseSet<UIHierarchy>& hierSet = Registry::GetSet<UIHierarchy>();
+	U32 guard = 0;
+	while (cur != U32_MAX && guard < 64u)
+	{
+		if (cur == potentialAncestor) { return true; }
+		if (!hierSet.Has(cur)) { break; }
+		cur = hierSet.Get(cur).parent.Id();
+		++guard;
+	}
+	return false;
+}
+
+static bool IsPointOccludedForNav(U32 targetId, const Vector2& pt, U32 targetZ)
+{
+	ComponentView<UIPanel> panelView = Registry::View<UIPanel>();
+	for (U32 i = 0; i < panelView.Size(); ++i)
+	{
+		const U32 pid = panelView.GetEntity(i);
+		if (pid == targetId || !Registry::HasComponent<UIRect>(pid)) { continue; }
+		const UIRect& pr = Registry::GetComponent<UIRect>(pid);
+		if (pr.cascadedHidden || pr.cascadedHitTestInvisible || pr.zIndex <= targetZ) { continue; }
+		if (IsAncestorOf(pid, targetId)) { continue; }
+
+		const Vector2 pPos = UI::GetAbsoluteUIPosition(pid);
+		if (pt.x >= pPos.x && pt.x <= pPos.x + pr.resolvedSize.x &&
+			pt.y >= pPos.y && pt.y <= pPos.y + pr.resolvedSize.y)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 
 void UI::ScrollEntityIntoView(U32 entityId)
 {
@@ -600,7 +625,7 @@ void UI::UpdateNavigation()
 	const bool inTextInput = (focusedEntity != U32_MAX && Registry::HasComponent<UITextInput>(focusedEntity));
 
 	const bool tabPressed = Input::OnButtonDown(ButtonCode::Tab);
-	const bool backTab = tabPressed && IsShiftKeyDown();
+	const bool backTab = tabPressed && Input::ShiftDown();
 	const bool forwardTab = tabPressed && !backTab;
 
 	if (inTextInput && !tabPressed)

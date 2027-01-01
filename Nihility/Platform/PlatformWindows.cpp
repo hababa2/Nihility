@@ -17,244 +17,241 @@
 
 #pragma comment(lib, "dwmapi.lib")
 
-namespace
+static constexpr UINT kMsgSetFullscreen = WM_APP + 1;
+static constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
+static constexpr DWORD kDwmwaBorderColor = 34;
+static constexpr COLORREF kDwmwaColorNone = 0xFFFFFFFE;
+
+static UL32 ComputeWindowStyle(bool editorMode, bool fullscreen)
 {
-	constexpr UINT kMsgSetFullscreen = WM_APP + 1;
-	constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
-	constexpr DWORD kDwmwaBorderColor = 34;
-	constexpr COLORREF kDwmwaColorNone = 0xFFFFFFFE;
-
-	UL32 ComputeWindowStyle(bool editorMode, bool fullscreen)
+	if (fullscreen)
 	{
-		if (fullscreen)
+		return WS_POPUP | WS_VISIBLE;
+	}
+	if (editorMode)
+	{
+		return WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+	}
+	return WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_VISIBLE;
+}
+
+static Rect ComputeWindowBorder(bool editorMode, bool fullscreen, UL32 windowStyle, UL32 windowStyleEx, U32 dpi)
+{
+	Rect result{ 0, 0, 0, 0 };
+	if (editorMode && !fullscreen)
+	{
+		AdjustWindowRectExForDpi(reinterpret_cast<RECT*>(&result), windowStyle, 0, windowStyleEx, dpi);
+	}
+	return result;
+}
+
+static void ApplyWindowFrameAttributes(HWND targetHwnd)
+{
+	if (!targetHwnd) { return; }
+
+	COLORREF noBorder = kDwmwaColorNone;
+	DwmSetWindowAttribute(targetHwnd, kDwmwaBorderColor, &noBorder, sizeof(noBorder));
+
+	if (Nihility::IsEditorMode())
+	{
+		BOOL darkMode = TRUE;
+		DwmSetWindowAttribute(targetHwnd, kDwmwaUseImmersiveDarkMode, &darkMode, sizeof(darkMode));
+	}
+}
+
+static FORMATETC MakeHDropFormat()
+{
+	return FORMATETC{ CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+}
+
+static bool ExtractPathsFromDataObject(IDataObject* dataObj, Vector<Path>& outPaths)
+{
+	if (!dataObj) { return false; }
+
+	FORMATETC fmt = MakeHDropFormat();
+	STGMEDIUM stg{};
+	if (FAILED(dataObj->GetData(&fmt, &stg))) { return false; }
+
+	if ((stg.tymed & TYMED_HGLOBAL) && stg.hGlobal != nullptr)
+	{
+		HDROP dropInfo = reinterpret_cast<HDROP>(stg.hGlobal);
+		U32 count = DragQueryFileW(dropInfo, 0xFFFFFFFF, nullptr, 0);
+		outPaths.Reserve(count);
+
+		for (U32 i = 0; i < count; ++i)
 		{
-			return WS_POPUP | WS_VISIBLE;
+			U32 len = DragQueryFileW(dropInfo, i, nullptr, 0);
+			if (len == 0) { continue; }
+
+			WString pathBuf(len, L'\0');
+			DragQueryFileW(dropInfo, i, pathBuf.Data(), len + 1);
+			outPaths.Push(Path(pathBuf.View()).Normalize());
 		}
-		if (editorMode)
-		{
-			return WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-		}
-		return WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_VISIBLE;
 	}
 
-	Rect ComputeWindowBorder(bool editorMode, bool fullscreen, UL32 windowStyle, UL32 windowStyleEx, U32 dpi)
+	ReleaseStgMedium(&stg);
+	return !outPaths.Empty();
+}
+
+class Win32DropTarget final : public IDropTarget
+{
+public:
+	Win32DropTarget(
+		HWND hwnd,
+		std::mutex& mutex,
+		FileDragState& dragStateRef,
+		Vector<FileDropEvent>& dropsRef,
+		std::atomic<bool>& acceptFlag
+	)
+		: targetHwnd(hwnd)
+		, dropMutex(mutex)
+		, dragState(dragStateRef)
+		, pendingDrops(dropsRef)
+		, acceptDrops(acceptFlag)
+	{}
+
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
 	{
-		Rect result{ 0, 0, 0, 0 };
-		if (editorMode && !fullscreen)
+		if (!ppvObject) { return E_POINTER; }
+		if (riid == IID_IUnknown || riid == IID_IDropTarget)
 		{
-			AdjustWindowRectExForDpi(reinterpret_cast<RECT*>(&result), windowStyle, 0, windowStyleEx, dpi);
+			*ppvObject = static_cast<IDropTarget*>(this);
+			AddRef();
+			return S_OK;
 		}
-		return result;
+		*ppvObject = nullptr;
+		return E_NOINTERFACE;
 	}
 
-	void ApplyWindowFrameAttributes(HWND targetHwnd)
+	ULONG STDMETHODCALLTYPE AddRef() override
 	{
-		if (!targetHwnd) { return; }
+		return refCount.fetch_add(1, std::memory_order_relaxed) + 1;
+	}
 
-		COLORREF noBorder = kDwmwaColorNone;
-		DwmSetWindowAttribute(targetHwnd, kDwmwaBorderColor, &noBorder, sizeof(noBorder));
+	ULONG STDMETHODCALLTYPE Release() override
+	{
+		ULONG remaining = refCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
+		if (remaining == 0) { delete this; }
+		return remaining;
+	}
 
-		if (Nihility::IsEditorMode())
+	HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) override
+	{
+		hasValidFiles = false;
+		if (!pdwEffect) { return E_INVALIDARG; }
+
+		if (!acceptDrops.load(std::memory_order_acquire) || !pDataObj)
 		{
-			BOOL darkMode = TRUE;
-			DwmSetWindowAttribute(targetHwnd, kDwmwaUseImmersiveDarkMode, &darkMode, sizeof(darkMode));
+			*pdwEffect = DROPEFFECT_NONE;
+			return S_OK;
 		}
-	}
-
-	FORMATETC MakeHDropFormat()
-	{
-		return FORMATETC{ CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
-	}
-
-	bool ExtractPathsFromDataObject(IDataObject* dataObj, Vector<Path>& outPaths)
-	{
-		if (!dataObj) { return false; }
 
 		FORMATETC fmt = MakeHDropFormat();
-		STGMEDIUM stg{};
-		if (FAILED(dataObj->GetData(&fmt, &stg))) { return false; }
-
-		if ((stg.tymed & TYMED_HGLOBAL) && stg.hGlobal != nullptr)
+		if (pDataObj->QueryGetData(&fmt) != S_OK)
 		{
-			HDROP dropInfo = reinterpret_cast<HDROP>(stg.hGlobal);
-			U32 count = DragQueryFileW(dropInfo, 0xFFFFFFFF, nullptr, 0);
-			outPaths.Reserve(count);
-
-			for (U32 i = 0; i < count; ++i)
-			{
-				U32 len = DragQueryFileW(dropInfo, i, nullptr, 0);
-				if (len == 0) { continue; }
-
-				WString pathBuf(len, L'\0');
-				DragQueryFileW(dropInfo, i, pathBuf.Data(), len + 1);
-				outPaths.Push(Path(pathBuf.View()).Normalize());
-			}
+			*pdwEffect = DROPEFFECT_NONE;
+			return S_OK;
 		}
 
-		ReleaseStgMedium(&stg);
-		return !outPaths.Empty();
+		Vector<Path> previewPaths;
+		hasValidFiles = ExtractPathsFromDataObject(pDataObj, previewPaths);
+		if (!hasValidFiles)
+		{
+			*pdwEffect = DROPEFFECT_NONE;
+			return S_OK;
+		}
+
+		bool hasProj = false;
+		for (const Path& p : previewPaths)
+		{
+			if (p.Extension() == ".proj") { hasProj = true; break; }
+		}
+
+		Vector2 clientPos = ScreenToClientPos(pt);
+		{
+			std::lock_guard<std::mutex> lock(dropMutex);
+			dragState.isDragging = true;
+			dragState.clientPosition = clientPos;
+			dragState.fileCount = static_cast<U32>(previewPaths.Size());
+			dragState.containsProjectFile = hasProj;
+		}
+
+		*pdwEffect = (*pdwEffect & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+		return S_OK;
 	}
 
-	class Win32DropTarget final : public IDropTarget
+	HRESULT STDMETHODCALLTYPE DragOver(DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) override
 	{
-	public:
-		Win32DropTarget(
-			HWND hwnd,
-			std::mutex& mutex,
-			FileDragState& dragStateRef,
-			Vector<FileDropEvent>& dropsRef,
-			std::atomic<bool>& acceptFlag
-		)
-			: targetHwnd(hwnd)
-			, dropMutex(mutex)
-			, dragState(dragStateRef)
-			, pendingDrops(dropsRef)
-			, acceptDrops(acceptFlag)
-		{}
+		if (!pdwEffect) { return E_INVALIDARG; }
 
-		HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
+		if (!hasValidFiles || !acceptDrops.load(std::memory_order_acquire))
 		{
-			if (!ppvObject) { return E_POINTER; }
-			if (riid == IID_IUnknown || riid == IID_IDropTarget)
-			{
-				*ppvObject = static_cast<IDropTarget*>(this);
-				AddRef();
-				return S_OK;
-			}
-			*ppvObject = nullptr;
-			return E_NOINTERFACE;
-		}
-
-		ULONG STDMETHODCALLTYPE AddRef() override
-		{
-			return refCount.fetch_add(1, std::memory_order_relaxed) + 1;
-		}
-
-		ULONG STDMETHODCALLTYPE Release() override
-		{
-			ULONG remaining = refCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
-			if (remaining == 0) { delete this; }
-			return remaining;
-		}
-
-		HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) override
-		{
-			hasValidFiles = false;
-			if (!pdwEffect) { return E_INVALIDARG; }
-
-			if (!acceptDrops.load(std::memory_order_acquire) || !pDataObj)
-			{
-				*pdwEffect = DROPEFFECT_NONE;
-				return S_OK;
-			}
-
-			FORMATETC fmt = MakeHDropFormat();
-			if (pDataObj->QueryGetData(&fmt) != S_OK)
-			{
-				*pdwEffect = DROPEFFECT_NONE;
-				return S_OK;
-			}
-
-			Vector<Path> previewPaths;
-			hasValidFiles = ExtractPathsFromDataObject(pDataObj, previewPaths);
-			if (!hasValidFiles)
-			{
-				*pdwEffect = DROPEFFECT_NONE;
-				return S_OK;
-			}
-
-			bool hasProj = false;
-			for (const Path& p : previewPaths)
-			{
-				if (p.Extension() == ".proj") { hasProj = true; break; }
-			}
-
-			Vector2 clientPos = ScreenToClientPos(pt);
-			{
-				std::lock_guard<std::mutex> lock(dropMutex);
-				dragState.isDragging = true;
-				dragState.clientPosition = clientPos;
-				dragState.fileCount = static_cast<U32>(previewPaths.Size());
-				dragState.containsProjectFile = hasProj;
-			}
-
-			*pdwEffect = (*pdwEffect & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+			*pdwEffect = DROPEFFECT_NONE;
 			return S_OK;
 		}
 
-		HRESULT STDMETHODCALLTYPE DragOver(DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) override
+		Vector2 clientPos = ScreenToClientPos(pt);
 		{
-			if (!pdwEffect) { return E_INVALIDARG; }
-
-			if (!hasValidFiles || !acceptDrops.load(std::memory_order_acquire))
-			{
-				*pdwEffect = DROPEFFECT_NONE;
-				return S_OK;
-			}
-
-			Vector2 clientPos = ScreenToClientPos(pt);
-			{
-				std::lock_guard<std::mutex> lock(dropMutex);
-				dragState.clientPosition = clientPos;
-			}
-
-			*pdwEffect = (*pdwEffect & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
-			return S_OK;
-		}
-
-		HRESULT STDMETHODCALLTYPE DragLeave() override
-		{
-			ClearHoverState();
-			return S_OK;
-		}
-
-		HRESULT STDMETHODCALLTYPE Drop(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) override
-		{
-			if (!pdwEffect) { return E_INVALIDARG; }
-
-			bool accepted = false;
-			if (hasValidFiles && acceptDrops.load(std::memory_order_acquire))
-			{
-				FileDropEvent event{};
-				event.clientPosition = ScreenToClientPos(pt);
-
-				if (ExtractPathsFromDataObject(pDataObj, event.paths))
-				{
-					std::lock_guard<std::mutex> lock(dropMutex);
-					pendingDrops.Push(Move(event));
-					accepted = true;
-				}
-			}
-
-			ClearHoverState();
-			*pdwEffect = (accepted && (*pdwEffect & DROPEFFECT_COPY)) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
-			return S_OK;
-		}
-
-	private:
-		Vector2 ScreenToClientPos(POINTL pt) const
-		{
-			POINT clientPt{ pt.x, pt.y };
-			ScreenToClient(targetHwnd, &clientPt);
-			return { static_cast<F32>(clientPt.x), static_cast<F32>(clientPt.y) };
-		}
-
-		void ClearHoverState()
-		{
-			hasValidFiles = false;
 			std::lock_guard<std::mutex> lock(dropMutex);
-			dragState = {};
+			dragState.clientPosition = clientPos;
 		}
 
-		std::atomic<ULONG> refCount{ 1 };
-		HWND targetHwnd = nullptr;
-		std::mutex& dropMutex;
-		FileDragState& dragState;
-		Vector<FileDropEvent>& pendingDrops;
-		std::atomic<bool>& acceptDrops;
-		bool hasValidFiles = false;
-	};
-}
+		*pdwEffect = (*pdwEffect & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE DragLeave() override
+	{
+		ClearHoverState();
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE Drop(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) override
+	{
+		if (!pdwEffect) { return E_INVALIDARG; }
+
+		bool accepted = false;
+		if (hasValidFiles && acceptDrops.load(std::memory_order_acquire))
+		{
+			FileDropEvent event{};
+			event.clientPosition = ScreenToClientPos(pt);
+
+			if (ExtractPathsFromDataObject(pDataObj, event.paths))
+			{
+				std::lock_guard<std::mutex> lock(dropMutex);
+				pendingDrops.Push(Move(event));
+				accepted = true;
+			}
+		}
+
+		ClearHoverState();
+		*pdwEffect = (accepted && (*pdwEffect & DROPEFFECT_COPY)) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+		return S_OK;
+	}
+
+private:
+	Vector2 ScreenToClientPos(POINTL pt) const
+	{
+		POINT clientPt{ pt.x, pt.y };
+		ScreenToClient(targetHwnd, &clientPt);
+		return { static_cast<F32>(clientPt.x), static_cast<F32>(clientPt.y) };
+	}
+
+	void ClearHoverState()
+	{
+		hasValidFiles = false;
+		std::lock_guard<std::mutex> lock(dropMutex);
+		dragState = {};
+	}
+
+	std::atomic<ULONG> refCount{ 1 };
+	HWND targetHwnd = nullptr;
+	std::mutex& dropMutex;
+	FileDragState& dragState;
+	Vector<FileDropEvent>& pendingDrops;
+	std::atomic<bool>& acceptDrops;
+	bool hasValidFiles = false;
+};
 
 std::mutex Platform::dropMutex;
 FileDragState Platform::dragState{};

@@ -617,6 +617,11 @@ public:
 	static void SetControllerLedColor(LedColor color, F32 strength);
 	static void SetControllerTriggerEffect(TriggerEffectType type, Trigger trigger);
 
+	static void SetMouseOffset(F32 x, F32 y);
+	using KeyboardCaptureQuery = bool(*)();
+	static void SetKeyboardCaptureQuery(KeyboardCaptureQuery query);
+	static bool IsKeyboardCaptured();
+
 	static void BindAction(const StringView& actionName, ButtonCode code);
 	static void UnbindAction(const StringView& actionName, ButtonCode code);
 	static void ReplaceActionBinding(const StringView& actionName, U32 bindingIndex, ButtonCode newCode);
@@ -680,6 +685,9 @@ public:
 
 	static bool ButtonUp(ButtonCode code);
 	static bool ButtonDown(ButtonCode code);
+	static bool ShiftDown();
+	static bool CtrlDown();
+	static bool AltDown();
 	static bool ButtonHeld(ButtonCode code);
 	static bool ButtonDragging(ButtonCode code);
 	static bool OnButtonUp(ButtonCode code);
@@ -788,6 +796,9 @@ private:
 	static I16 mouseHWheelDelta;
 	static F32 mousePosX;
 	static F32 mousePosY;
+	static F32 mouseOffsetX;
+	static F32 mouseOffsetY;
+	static KeyboardCaptureQuery keyboardCaptureQuery;
 	static F32 deltaMousePosX;
 	static F32 deltaMousePosY;
 	static F32 deltaRawMousePosX;

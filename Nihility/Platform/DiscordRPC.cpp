@@ -22,42 +22,39 @@ F64 DiscordRPC::lastConnectAttempt = -100.0;
 F64 DiscordRPC::lastActivitySend = -100.0;
 U64 DiscordRPC::nonceCounter = 1;
 
-namespace
+static constexpr U32 OpcodeHandshake = 0;
+static constexpr U32 OpcodeFrame     = 1;
+static constexpr U32 OpcodeClose     = 2;
+static constexpr U32 OpcodePing      = 3;
+static constexpr U32 OpcodePong      = 4;
+
+static constexpr F64 ReconnectIntervalSec = 5.0;
+static constexpr F64 ActivityRateLimitSec = 1.0;
+
+static void AppendJsonEscaped(String& out, StringView sv)
 {
-	constexpr U32 OpcodeHandshake = 0;
-	constexpr U32 OpcodeFrame     = 1;
-	constexpr U32 OpcodeClose     = 2;
-	constexpr U32 OpcodePing      = 3;
-	constexpr U32 OpcodePong      = 4;
-
-	constexpr F64 ReconnectIntervalSec = 5.0;
-	constexpr F64 ActivityRateLimitSec = 1.0;
-
-	void AppendJsonEscaped(String& out, StringView sv)
+	out.Push('"');
+	for (U64 i = 0; i < sv.Size(); ++i)
 	{
-		out.Push('"');
-		for (U64 i = 0; i < sv.Size(); ++i)
+		const C c = sv[i];
+		switch (c)
 		{
-			const C c = sv[i];
-			switch (c)
+		case '"':  out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\b': out += "\\b"; break;
+		case '\f': out += "\\f"; break;
+		case '\n': out += "\\n"; break;
+		case '\r': out += "\\r"; break;
+		case '\t': out += "\\t"; break;
+		default:
+			if (static_cast<unsigned char>(c) >= 0x20)
 			{
-			case '"':  out += "\\\""; break;
-			case '\\': out += "\\\\"; break;
-			case '\b': out += "\\b"; break;
-			case '\f': out += "\\f"; break;
-			case '\n': out += "\\n"; break;
-			case '\r': out += "\\r"; break;
-			case '\t': out += "\\t"; break;
-			default:
-				if (static_cast<unsigned char>(c) >= 0x20)
-				{
-					out.Push(c);
-				}
-				break;
+				out.Push(c);
 			}
+			break;
 		}
-		out.Push('"');
 	}
+	out.Push('"');
 }
 
 bool DiscordRPC::Initialize(StringView applicationId, StringView publicKey)

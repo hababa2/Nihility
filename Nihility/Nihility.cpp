@@ -7,14 +7,14 @@
 #include "Core/Time.hpp"
 #include "Core/File.hpp"
 #include "Core/Logger.hpp"
-#include "Core/DevConsole.hpp"
 #include "Core/CrashHandler.hpp"
 #include "Core/Settings.hpp"
-#include "Core/SaveSystem.hpp"
 #include "Core/Events.hpp"
-#include "Core/Timers.hpp"
-#include "Core/Tween.hpp"
-#include "Core/Coroutines.hpp"
+#include "Systems/DevConsole.hpp"
+#include "Systems/SaveSystem.hpp"
+#include "Systems/Timers.hpp"
+#include "Systems/Tween.hpp"
+#include "Systems/Coroutines.hpp"
 #include "Physics/Physics.hpp"
 #include "Physics/Tilemap.hpp"
 #include "Resources/Resources.hpp"
@@ -137,6 +137,15 @@ int Nihility::Run(const EngineLaunchConfig& launchConfig)
 		{
 			NH_PROFILE_CPU_SCOPE("Platform & Input", ProfilerColors::Turquoise);
 			Platform::Update();
+			if (!IsEditorMode())
+			{
+				Vector4 area = Renderer::RenderArea();
+				Input::SetMouseOffset(area.x, area.y);
+			}
+			else
+			{
+				Input::SetMouseOffset(0.0f, 0.0f);
+			}
 			Input::Update();
 			DevConsole::UpdateInput();
 			Profiler::UpdateInput();

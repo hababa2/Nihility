@@ -18,6 +18,9 @@
     <ClInclude Include="Editor.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="EditorModalManager.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="EditorUI.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -26,16 +29,34 @@
     <ClCompile Include="Editor.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EditorShell.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="EditorViewport.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EditorAnimations.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EditorUIEditor.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EditorAssetBrowser.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="EditorEntityInspector.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="EditorHierarchy.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="EditorImport.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="EditorModals.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="EditorModalManager.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="EditorPrefabs.cpp">

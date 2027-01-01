@@ -23,162 +23,159 @@ Physics::CollisionCallback Physics::collisionCallback{};
 Hashset<U64> Physics::activeTriggerPairs{};
 Hashset<U64> Physics::activeTileTriggers{};
 
-namespace
+static constexpr F32 DefaultGravity = 900.0f;
+
+static inline U64 PackPairKey(U32 a, U32 b)
 {
-	constexpr F32 DefaultGravity = 900.0f;
+	return (static_cast<U64>(a) << 32) | static_cast<U64>(b);
+}
 
-	inline U64 PackPairKey(U32 a, U32 b)
+static inline U64 PackTileTriggerKey(U32 entityId, I32 tx, I32 ty)
+{
+	const U64 xBits = static_cast<U64>(static_cast<U16>(tx & 0xFFFF));
+	const U64 yBits = static_cast<U64>(static_cast<U16>(ty & 0xFFFF));
+	return (static_cast<U64>(entityId) << 32) | (xBits << 16) | yBits;
+}
+
+static inline bool LayersMatch(const ColliderAABB& a, const ColliderAABB& b)
+{
+	return ((a.layer & b.mask) != 0u) && ((b.layer & a.mask) != 0u);
+}
+
+static inline bool IsSolidTileType(U32 t)
+{
+	return t == (U32)CollisionType::Solid || t == (U32)CollisionType::Slippery;
+}
+
+static bool RayIntersectAABB(
+	const Vector2& origin,
+	const Vector2& dir,
+	F32 maxDist,
+	const Vector2& boxMin,
+	const Vector2& boxMax,
+	F32& outDist,
+	Vector2& outNormal)
+{
+	F32 tMin = 0.0f;
+	F32 tMax = maxDist;
+	Vector2 hitNormal{ 0.0f, 0.0f };
+
+	if (std::abs(dir.x) < 1e-8f)
 	{
-		return (static_cast<U64>(a) << 32) | static_cast<U64>(b);
+		if (origin.x < boxMin.x || origin.x > boxMax.x) { return false; }
+	}
+	else
+	{
+		const F32 invD = 1.0f / dir.x;
+		F32 t1 = (boxMin.x - origin.x) * invD;
+		F32 t2 = (boxMax.x - origin.x) * invD;
+		F32 nx = -1.0f;
+		if (t1 > t2) { std::swap(t1, t2); nx = 1.0f; }
+		if (t1 > tMin) { tMin = t1; hitNormal = { nx, 0.0f }; }
+		tMax = std::min(tMax, t2);
+		if (tMin > tMax) { return false; }
 	}
 
-	inline U64 PackTileTriggerKey(U32 entityId, I32 tx, I32 ty)
+	if (std::abs(dir.y) < 1e-8f)
 	{
-		const U64 xBits = static_cast<U64>(static_cast<U16>(tx & 0xFFFF));
-		const U64 yBits = static_cast<U64>(static_cast<U16>(ty & 0xFFFF));
-		return (static_cast<U64>(entityId) << 32) | (xBits << 16) | yBits;
+		if (origin.y < boxMin.y || origin.y > boxMax.y) { return false; }
+	}
+	else
+	{
+		const F32 invD = 1.0f / dir.y;
+		F32 t1 = (boxMin.y - origin.y) * invD;
+		F32 t2 = (boxMax.y - origin.y) * invD;
+		F32 ny = -1.0f;
+		if (t1 > t2) { std::swap(t1, t2); ny = 1.0f; }
+		if (t1 > tMin) { tMin = t1; hitNormal = { 0.0f, ny }; }
+		tMax = std::min(tMax, t2);
+		if (tMin > tMax) { return false; }
 	}
 
-	inline bool LayersMatch(const ColliderAABB& a, const ColliderAABB& b)
+	outDist = tMin;
+	outNormal = hitNormal;
+	return true;
+}
+
+static void RaycastTilesDDA(
+	const Vector2& origin,
+	const Vector2& dir,
+	F32 maxDist,
+	bool firstOnly,
+	Vector<RaycastHit>& outHits)
+{
+	const F32 tileSize = Tilemap::UnitSize();
+	I32 tileX = static_cast<I32>(std::floor(origin.x / tileSize));
+	I32 tileY = static_cast<I32>(std::floor(origin.y / tileSize));
+
+	U32 startCol = Tilemap::GetTileCollision(tileX, tileY);
+	if (IsSolidTileType(startCol))
 	{
-		return ((a.layer & b.mask) != 0u) && ((b.layer & a.mask) != 0u);
+		RaycastHit h{};
+		h.hit = true;
+		h.hitTile = true;
+		h.tileCoord = { tileX, tileY };
+		h.tileCollisionType = startCol;
+		h.point = origin;
+		h.normal = -dir;
+		h.distance = 0.0f;
+		h.fraction = 0.0f;
+		outHits.Push(h);
+		if (firstOnly) { return; }
 	}
 
-	inline bool IsSolidTileType(U32 t)
-	{
-		return t == (U32)CollisionType::Solid || t == (U32)CollisionType::Slippery;
-	}
+	const I32 stepX = (dir.x > 0.0f) ? 1 : ((dir.x < 0.0f) ? -1 : 0);
+	const I32 stepY = (dir.y > 0.0f) ? 1 : ((dir.y < 0.0f) ? -1 : 0);
 
-	bool RayIntersectAABB(
-		const Vector2& origin,
-		const Vector2& dir,
-		F32 maxDist,
-		const Vector2& boxMin,
-		const Vector2& boxMax,
-		F32& outDist,
-		Vector2& outNormal)
-	{
-		F32 tMin = 0.0f;
-		F32 tMax = maxDist;
-		Vector2 hitNormal{ 0.0f, 0.0f };
+	const F32 tDeltaX = (stepX != 0) ? std::abs(tileSize / dir.x) : 1e30f;
+	const F32 tDeltaY = (stepY != 0) ? std::abs(tileSize / dir.y) : 1e30f;
 
-		if (std::abs(dir.x) < 1e-8f)
+	F32 nextBoundaryX = (stepX > 0) ? ((tileX + 1) * tileSize) : (tileX * tileSize);
+	F32 nextBoundaryY = (stepY > 0) ? ((tileY + 1) * tileSize) : (tileY * tileSize);
+
+	F32 tMaxX = (stepX != 0) ? ((nextBoundaryX - origin.x) / dir.x) : 1e30f;
+	F32 tMaxY = (stepY != 0) ? ((nextBoundaryY - origin.y) / dir.y) : 1e30f;
+
+	constexpr U32 MaxSteps = 1024;
+	for (U32 step = 0; step < MaxSteps; ++step)
+	{
+		F32 t = 0.0f;
+		Vector2 normal{ 0.0f, 0.0f };
+
+		if (tMaxX < tMaxY)
 		{
-			if (origin.x < boxMin.x || origin.x > boxMax.x) { return false; }
+			t = tMaxX;
+			tMaxX += tDeltaX;
+			tileX += stepX;
+			normal = { static_cast<F32>(-stepX), 0.0f };
 		}
 		else
 		{
-			const F32 invD = 1.0f / dir.x;
-			F32 t1 = (boxMin.x - origin.x) * invD;
-			F32 t2 = (boxMax.x - origin.x) * invD;
-			F32 nx = -1.0f;
-			if (t1 > t2) { std::swap(t1, t2); nx = 1.0f; }
-			if (t1 > tMin) { tMin = t1; hitNormal = { nx, 0.0f }; }
-			tMax = std::min(tMax, t2);
-			if (tMin > tMax) { return false; }
+			t = tMaxY;
+			tMaxY += tDeltaY;
+			tileY += stepY;
+			normal = { 0.0f, static_cast<F32>(-stepY) };
 		}
 
-		if (std::abs(dir.y) < 1e-8f)
-		{
-			if (origin.y < boxMin.y || origin.y > boxMax.y) { return false; }
-		}
-		else
-		{
-			const F32 invD = 1.0f / dir.y;
-			F32 t1 = (boxMin.y - origin.y) * invD;
-			F32 t2 = (boxMax.y - origin.y) * invD;
-			F32 ny = -1.0f;
-			if (t1 > t2) { std::swap(t1, t2); ny = 1.0f; }
-			if (t1 > tMin) { tMin = t1; hitNormal = { 0.0f, ny }; }
-			tMax = std::min(tMax, t2);
-			if (tMin > tMax) { return false; }
-		}
+		if (t > maxDist) { break; }
 
-		outDist = tMin;
-		outNormal = hitNormal;
-		return true;
-	}
+		const U32 col = Tilemap::GetTileCollision(tileX, tileY);
+		const bool hitSolid = IsSolidTileType(col);
+		const bool hitOneWay = (col == (U32)CollisionType::OneWay && normal.y < -0.5f);
 
-	void RaycastTilesDDA(
-		const Vector2& origin,
-		const Vector2& dir,
-		F32 maxDist,
-		bool firstOnly,
-		Vector<RaycastHit>& outHits)
-	{
-		const F32 tileSize = Tilemap::UnitSize();
-		I32 tileX = static_cast<I32>(std::floor(origin.x / tileSize));
-		I32 tileY = static_cast<I32>(std::floor(origin.y / tileSize));
-
-		U32 startCol = Tilemap::GetTileCollision(tileX, tileY);
-		if (IsSolidTileType(startCol))
+		if (hitSolid || hitOneWay)
 		{
 			RaycastHit h{};
 			h.hit = true;
 			h.hitTile = true;
 			h.tileCoord = { tileX, tileY };
-			h.tileCollisionType = startCol;
-			h.point = origin;
-			h.normal = -dir;
-			h.distance = 0.0f;
-			h.fraction = 0.0f;
+			h.tileCollisionType = col;
+			h.point = origin + dir * t;
+			h.normal = normal;
+			h.distance = t;
+			h.fraction = (maxDist > 1e-6f) ? Math::Clamp(t / maxDist, 0.0f, 1.0f) : 0.0f;
 			outHits.Push(h);
 			if (firstOnly) { return; }
-		}
-
-		const I32 stepX = (dir.x > 0.0f) ? 1 : ((dir.x < 0.0f) ? -1 : 0);
-		const I32 stepY = (dir.y > 0.0f) ? 1 : ((dir.y < 0.0f) ? -1 : 0);
-
-		const F32 tDeltaX = (stepX != 0) ? std::abs(tileSize / dir.x) : 1e30f;
-		const F32 tDeltaY = (stepY != 0) ? std::abs(tileSize / dir.y) : 1e30f;
-
-		F32 nextBoundaryX = (stepX > 0) ? ((tileX + 1) * tileSize) : (tileX * tileSize);
-		F32 nextBoundaryY = (stepY > 0) ? ((tileY + 1) * tileSize) : (tileY * tileSize);
-
-		F32 tMaxX = (stepX != 0) ? ((nextBoundaryX - origin.x) / dir.x) : 1e30f;
-		F32 tMaxY = (stepY != 0) ? ((nextBoundaryY - origin.y) / dir.y) : 1e30f;
-
-		constexpr U32 MaxSteps = 1024;
-		for (U32 step = 0; step < MaxSteps; ++step)
-		{
-			F32 t = 0.0f;
-			Vector2 normal{ 0.0f, 0.0f };
-
-			if (tMaxX < tMaxY)
-			{
-				t = tMaxX;
-				tMaxX += tDeltaX;
-				tileX += stepX;
-				normal = { static_cast<F32>(-stepX), 0.0f };
-			}
-			else
-			{
-				t = tMaxY;
-				tMaxY += tDeltaY;
-				tileY += stepY;
-				normal = { 0.0f, static_cast<F32>(-stepY) };
-			}
-
-			if (t > maxDist) { break; }
-
-			const U32 col = Tilemap::GetTileCollision(tileX, tileY);
-			const bool hitSolid = IsSolidTileType(col);
-			const bool hitOneWay = (col == (U32)CollisionType::OneWay && normal.y < -0.5f);
-
-			if (hitSolid || hitOneWay)
-			{
-				RaycastHit h{};
-				h.hit = true;
-				h.hitTile = true;
-				h.tileCoord = { tileX, tileY };
-				h.tileCollisionType = col;
-				h.point = origin + dir * t;
-				h.normal = normal;
-				h.distance = t;
-				h.fraction = (maxDist > 1e-6f) ? Math::Clamp(t / maxDist, 0.0f, 1.0f) : 0.0f;
-				outHits.Push(h);
-				if (firstOnly) { return; }
-			}
 		}
 	}
 }
@@ -1658,4 +1655,4 @@ Vector<OverlapResult> Physics::OverlapPoint(
 	U32 ignoreEntity)
 {
 	return OverlapAABB(point, { 0.0f, 0.0f }, queryMask, layerMask, ignoreEntity);
-}
+}

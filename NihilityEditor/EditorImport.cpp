@@ -19,37 +19,22 @@
 #include <chrono>
 #include <cstdio>
 
-namespace
+struct PendingImport
 {
-	constexpr F32 TopBarHeight = 44.0f;
-	constexpr F32 StatusBarHeight = 26.0f;
-	constexpr F32 ViewportPadding = 6.0f;
-	constexpr F32 PaletteHeaderHeight = 34.0f;
+	Path sourcePath;
+	AssetImportOptions options{};
+};
 
-	const Color& ColBgDark        = EditorTheme::BgDark;
-	const Color& ColSurface       = EditorTheme::Surface;
-	const Color& ColSurfaceAlt    = EditorTheme::SurfaceAlt;
-	const Color& ColBorderSubtle  = EditorTheme::BorderSubtle;
-	const Color& ColButtonIdle    = EditorTheme::ButtonIdle;
-	const Color& ColButtonActive  = EditorTheme::ButtonActive;
-	const Color& ColPlayActive    = EditorTheme::PlayActive;
-	const Color& ColPauseActive   = EditorTheme::PauseActive;
-	const Color& ColStopActive    = EditorTheme::StopActive;
-	const Color& ColTextPrimary   = EditorTheme::TextPrimary;
-	const Color& ColTextMuted     = EditorTheme::TextMuted;
-	const Color& ColSelectionGold = EditorTheme::SelectionGold;
+static Entity dropOverlayPanel;
+static Entity dropOverlayLabel;
+static Queue<PendingImport> importQueue{};
+static I32 selectedImportIndex = 0;
+static Entity importListScrollViewport{};
+static Entity importPropScrollViewport{};
+static F32 savedImportListScrollY = 0.0f;
+static F32 savedImportPropScrollY = 0.0f;
 
-	inline bool IsValidWindowsFolderName(StringView name) { return EditorUI::IsValidFileName(name); }
-	inline void SetEntityHidden(Entity entity, bool hidden) { EditorUI::SetHidden(entity, hidden); }
-	inline void MarkSubtreeNoSerialization(Entity root) { EditorUI::MarkNoSerialization(root); }
-	inline void SetRectPixels(Entity entity, F32 x, F32 y, F32 w, F32 h) { EditorUI::SetRectPixels(entity, x, y, w, h); }
-	inline void SetPanelBorder(Entity entity, F32 thickness, const Color& color, F32 radius = -1.0f) { EditorUI::SetBorder(entity, thickness, color, radius); }
-	inline void SetButtonVisual(Entity btnEntity, const Color& bgColor) { EditorUI::SetButtonColor(btnEntity, bgColor); }
-	inline void SetCheckboxVisual(Entity cbEntity, bool checked) { EditorUI::SetCheckboxVisual(cbEntity, checked); }
-	inline void SetTextInputValue(Entity inputEntity, const String& value, const String& hint = "") { EditorUI::SetInputValue(inputEntity, value, hint); }
-	inline String FormatFloat(F32 value, I32 decimals = 1) { return EditorUI::FormatFloat(value, decimals); }
 
-}
 
 void Editor::BuildDropOverlay()
 {
@@ -57,7 +42,7 @@ void Editor::BuildDropOverlay()
 		{ { 0_px, 0_px }, { 0_px, 0_px } },
 		{ 0.30f, 0.58f, 0.95f, 0.22f }
 	);
-	SetPanelBorder(dropOverlayPanel, 2.0f, { 0.38f, 0.68f, 1.0f, 0.85f }, 6.0f);
+	UI::SetBorder(dropOverlayPanel, 2.0f, { 0.38f, 0.68f, 1.0f, 0.85f }, 6.0f);
 	dropOverlayPanel.AddComponent<UIIgnoreHitTest>();
 	dropOverlayPanel.AddComponent<NoSerialization>();
 	dropOverlayPanel.AddComponent<UIHidden>();
@@ -69,24 +54,12 @@ void Editor::BuildDropOverlay()
 	dropOverlayLabel.GetComponent<UIText>().alignment = TextAlignment::Center;
 	dropOverlayLabel.GetComponent<UIText>().verticalCenter = true;
 	dropOverlayLabel.AddComponent<UIIgnoreHitTest>();
-	MarkSubtreeNoSerialization(dropOverlayPanel);
+	UI::MarkNoSerialization(dropOverlayPanel, true);
 }
 
 Editor::DropZone Editor::HitTestDropZone(const Vector2& clientPos, Entity& outTargetEntity)
 {
-	auto PointInEntity = [&](Entity entity) -> bool
-	{
-		if (!entity.Valid() || !Registry::IsAlive(entity.Id()) || !Registry::HasComponent<UIRect>(entity.Id()))
-		{
-			return false;
-		}
-		const UIRect& rect = Registry::GetComponent<UIRect>(entity.Id());
-		if (rect.cascadedHidden) { return false; }
-
-		Vector2 pos = UI::GetAbsoluteUIPosition(entity.Id());
-		return clientPos.x >= pos.x && clientPos.x <= pos.x + rect.resolvedSize.x &&
-			clientPos.y >= pos.y && clientPos.y <= pos.y + rect.resolvedSize.y;
-	};
+	auto PointInEntity = [&](Entity entity) -> bool { return UI::IsPointInEntity(entity, clientPos); };
 
 	if (SceneManager::CurrentState() == EngineState::ProjectHub)
 	{
@@ -119,7 +92,7 @@ void Editor::UpdateDropHighlight()
 	FileDragState drag = Platform::GetFileDragState();
 	if (!drag.isDragging)
 	{
-		SetEntityHidden(dropOverlayPanel, true);
+		UI::SetHidden(dropOverlayPanel, true);
 		return;
 	}
 
@@ -127,13 +100,13 @@ void Editor::UpdateDropHighlight()
 	DropZone zone = HitTestDropZone(drag.clientPosition, targetEntity);
 	if (zone == DropZone::None || !targetEntity.Valid())
 	{
-		SetEntityHidden(dropOverlayPanel, true);
+		UI::SetHidden(dropOverlayPanel, true);
 		return;
 	}
 
 	Vector2 targetPos = UI::GetAbsoluteUIPosition(targetEntity.Id());
 	Vector2 targetSize = Registry::GetComponent<UIRect>(targetEntity.Id()).resolvedSize;
-	SetRectPixels(dropOverlayPanel, targetPos.x, targetPos.y, targetSize.x, targetSize.y);
+	UI::SetRectPixels(dropOverlayPanel, targetPos.x, targetPos.y, targetSize.x, targetSize.y);
 
 	UIPanel& overlayPanel = Registry::GetComponent<UIPanel>(dropOverlayPanel.Id());
 	UIText& overlayText = Registry::GetComponent<UIText>(dropOverlayLabel.Id());
@@ -159,141 +132,119 @@ void Editor::UpdateDropHighlight()
 		overlayText.text.FormatAssign("Drop to Import Assets ({})", drag.fileCount);
 	}
 
-	SetEntityHidden(dropOverlayPanel, false);
+	UI::SetHidden(dropOverlayPanel, false);
 	UI::BringWindowToFront(dropOverlayPanel.Id());
 }
 
 
-namespace
+static String ToLowerCopy(StringView sv)
 {
-	String ToLowerCopy(StringView sv)
+	String out(sv);
+	out.ToLower();
+	return out;
+}
+
+static bool IsCookedExtension(StringView extLower)
+{
+	return extLower == ".nhtex" || extLower == ".nhaud" || extLower == ".nhfont" ||
+		extLower == ".tilemap" || extLower == ".nhtileset" || extLower == ".scene";
+}
+
+static const char* ImportTypeBadge(AssetType type, bool isCooked)
+{
+	return isCooked ? "[Copy]" : AssetRegistry::GetTypeInfo(type).importBadge;
+}
+
+static const char* FilterModeName(FilterMode m)
+{
+	switch (m)
 	{
-		String out(sv);
-		out.ToLower();
-		return out;
+	case FilterMode::Point:  return "Point (Nearest)";
+	case FilterMode::Linear: return "Linear (Smooth)";
+	default:                 return "Point";
 	}
+}
 
-	bool IsCookedExtension(StringView extLower)
+static const char* MipModeName(MipMapSampleMode m)
+{
+	return (m == MipMapSampleMode::Linear) ? "Linear" : "Nearest";
+}
+
+static const char* EdgeModeName(EdgeSampleMode m)
+{
+	switch (m)
 	{
-		return extLower == ".nhtex" || extLower == ".nhaud" || extLower == ".nhfont" ||
-			extLower == ".tilemap" || extLower == ".nhtileset" || extLower == ".scene";
+	case EdgeSampleMode::Repeat:            return "Repeat";
+	case EdgeSampleMode::MirroredRepeat:    return "Mirrored Repeat";
+	case EdgeSampleMode::ClampToEdge:       return "Clamp To Edge";
+	case EdgeSampleMode::ClampToBorder:     return "Clamp To Border";
+	case EdgeSampleMode::MirrorClampToEdge: return "Mirror Clamp";
+	default:                                return "Clamp To Edge";
 	}
+}
 
-	const char* ImportTypeBadge(AssetType type, bool isCooked)
+static EdgeSampleMode CycleEdgeMode(EdgeSampleMode current, I32 dir)
+{
+	constexpr EdgeSampleMode order[] = {
+		EdgeSampleMode::ClampToEdge,
+		EdgeSampleMode::Repeat,
+		EdgeSampleMode::MirroredRepeat,
+		EdgeSampleMode::ClampToBorder,
+		EdgeSampleMode::MirrorClampToEdge
+	};
+	constexpr I32 count = (I32)CountOf32(order);
+	I32 idx = 0;
+	for (I32 i = 0; i < count; ++i)
 	{
-		if (isCooked) { return "[Copy]"; }
-		switch (type)
-		{
-		case AssetType::Texture: return "[Tex]";
-		case AssetType::Audio:   return "[Aud]";
-		case AssetType::Font:    return "[Font]";
-		default:                 return "[File]";
-		}
+		if (order[i] == current) { idx = i; break; }
 	}
+	return order[(idx + dir + count) % count];
+}
 
-	const char* FilterModeName(FilterMode m)
+static const char* BorderColorName(BorderColor c)
+{
+	switch (c)
 	{
-		switch (m)
-		{
-		case FilterMode::Point:  return "Point (Nearest)";
-		case FilterMode::Linear: return "Linear (Smooth)";
-		default:                 return "Point";
-		}
+	case BorderColor::Clear: return "Transparent";
+	case BorderColor::Black: return "Black";
+	case BorderColor::White: return "White";
+	default:                 return "Transparent";
 	}
+}
 
-	const char* MipModeName(MipMapSampleMode m)
+static BorderColor CycleBorderColor(BorderColor current, I32 dir)
+{
+	constexpr BorderColor order[] = {
+		BorderColor::Clear,
+		BorderColor::Black,
+		BorderColor::White
+	};
+	constexpr I32 count = (I32)CountOf32(order);
+	I32 idx = 0;
+	for (I32 i = 0; i < count; ++i)
 	{
-		return (m == MipMapSampleMode::Linear) ? "Linear" : "Nearest";
+		if (order[i] == current) { idx = i; break; }
 	}
+	return order[(idx + dir + count) % count];
+}
 
-	const char* EdgeModeName(EdgeSampleMode m)
+static String BuildPreviewVirtualPath(const Path& sourcePath, AssetType type, StringView subFolder)
+{
+	const AssetTypeInfo& info = AssetRegistry::GetTypeInfo(type);
+	const char* root = (info.defaultSubdir && info.defaultSubdir[0] != '\0') ? info.defaultSubdir : "textures";
+	const char* cookedExt = (info.cookedExtension && info.cookedExtension[0] != '\0') ? info.cookedExtension : ".nhtex";
+
+	String stem(sourcePath.StemView());
+	String cleanSub = subFolder.Empty() ? String{} : Path(subFolder).Normalize().GenericString();
+	while (!cleanSub.Empty() && cleanSub.Front() == '/') { cleanSub.Erase(0, 1); }
+	while (!cleanSub.Empty() && cleanSub.Back() == '/') { cleanSub.Pop(); }
+	if (cleanSub == "." || cleanSub.Contains("..")) { cleanSub.Clear(); }
+
+	if (cleanSub.Empty())
 	{
-		switch (m)
-		{
-		case EdgeSampleMode::Repeat:            return "Repeat";
-		case EdgeSampleMode::MirroredRepeat:    return "Mirrored Repeat";
-		case EdgeSampleMode::ClampToEdge:       return "Clamp To Edge";
-		case EdgeSampleMode::ClampToBorder:     return "Clamp To Border";
-		case EdgeSampleMode::MirrorClampToEdge: return "Mirror Clamp";
-		default:                                return "Clamp To Edge";
-		}
+		return String(FORMAT, "assets://", root, "/", stem, cookedExt);
 	}
-
-	EdgeSampleMode CycleEdgeMode(EdgeSampleMode current, I32 dir)
-	{
-		constexpr EdgeSampleMode order[] = {
-			EdgeSampleMode::ClampToEdge,
-			EdgeSampleMode::Repeat,
-			EdgeSampleMode::MirroredRepeat,
-			EdgeSampleMode::ClampToBorder,
-			EdgeSampleMode::MirrorClampToEdge
-		};
-		constexpr I32 count = (I32)CountOf32(order);
-		I32 idx = 0;
-		for (I32 i = 0; i < count; ++i)
-		{
-			if (order[i] == current) { idx = i; break; }
-		}
-		return order[(idx + dir + count) % count];
-	}
-
-	const char* BorderColorName(BorderColor c)
-	{
-		switch (c)
-		{
-		case BorderColor::Clear: return "Transparent";
-		case BorderColor::Black: return "Black";
-		case BorderColor::White: return "White";
-		default:                 return "Transparent";
-		}
-	}
-
-	BorderColor CycleBorderColor(BorderColor current, I32 dir)
-	{
-		constexpr BorderColor order[] = {
-			BorderColor::Clear,
-			BorderColor::Black,
-			BorderColor::White
-		};
-		constexpr I32 count = (I32)CountOf32(order);
-		I32 idx = 0;
-		for (I32 i = 0; i < count; ++i)
-		{
-			if (order[i] == current) { idx = i; break; }
-		}
-		return order[(idx + dir + count) % count];
-	}
-
-	String BuildPreviewVirtualPath(const Path& sourcePath, AssetType type, StringView subFolder)
-	{
-		String root = "textures";
-		String cookedExt = ".nhtex";
-
-		if (type == AssetType::Audio) { root = "audio"; cookedExt = ".nhaud"; }
-		else if (type == AssetType::Font) { root = "fonts"; cookedExt = ".nhfont"; }
-		else
-		{
-			switch (HashCI(sourcePath.ExtensionView()))
-			{
-			case ".tilemap"_HashCI:   root = "tilemaps"; cookedExt = ".tilemap"; break;
-			case ".nhtileset"_HashCI: root = "tilesets"; cookedExt = ".nhtileset"; break;
-			case ".scene"_HashCI:     root = "scenes"; cookedExt = ".scene"; break;
-			default: break;
-			}
-		}
-
-		String stem(sourcePath.StemView());
-		String cleanSub = subFolder.Empty() ? String{} : Path(subFolder).Normalize().GenericString();
-		while (!cleanSub.Empty() && cleanSub.Front() == '/') { cleanSub.Erase(0, 1); }
-		while (!cleanSub.Empty() && cleanSub.Back() == '/') { cleanSub.Pop(); }
-		if (cleanSub == "." || cleanSub.Contains("..")) { cleanSub.Clear(); }
-
-		if (cleanSub.Empty())
-		{
-			return String(FORMAT, "assets://", root, "/", stem, cookedExt);
-		}
-		return String(FORMAT, "assets://", root, "/", cleanSub, "/", stem, cookedExt);
-	}
+	return String(FORMAT, "assets://", root, "/", cleanSub, "/", stem, cookedExt);
 }
 
 
@@ -337,13 +288,6 @@ void Editor::OpenImportModal()
 {
 	if (!ProjectManager::HasActiveProject() || stagedImports.Empty()) { return; }
 
-	SetEntityHidden(saveMenuBackdrop, true);
-	SetEntityHidden(loadMenuBackdrop, true);
-	SetEntityHidden(projectSettingsBackdrop, true);
-	SetEntityHidden(exportMenuBackdrop, true);
-	SetEntityHidden(tilesetEditorBackdrop, true);
-	SetEntityHidden(prefabEditorBackdrop, true);
-	SetEntityHidden(animatorEditorBackdrop, true);
 
 	selectedImportIndex = Math::Clamp(selectedImportIndex, 0, (I32)stagedImports.Size() - 1);
 	savedImportListScrollY = 0.0f;
@@ -351,55 +295,35 @@ void Editor::OpenImportModal()
 	importListScrollViewport = {};
 	importPropScrollViewport = {};
 
-	SetEntityHidden(importMenuBackdrop, false);
-	importModalDirty = true;
+	EditorModalManager::Open(EditorModalId::ImportAssets);
 }
 
 void Editor::BuildImportModal()
 {
-	importModalDirty = false;
-
-	if (importListScrollViewport.Valid() && Registry::IsAlive(importListScrollViewport.Id()) &&
-		Registry::HasComponent<UIScrollArea>(importListScrollViewport.Id()))
-	{
-		savedImportListScrollY = Registry::GetComponent<UIScrollArea>(importListScrollViewport.Id()).scrollOffset.y;
-	}
-	if (importPropScrollViewport.Valid() && Registry::IsAlive(importPropScrollViewport.Id()) &&
-		Registry::HasComponent<UIScrollArea>(importPropScrollViewport.Id()))
-	{
-		savedImportPropScrollY = Registry::GetComponent<UIScrollArea>(importPropScrollViewport.Id()).scrollOffset.y;
-	}
+	EditorUI::SaveScrollOffset(importListScrollViewport, savedImportListScrollY);
+	EditorUI::SaveScrollOffset(importPropScrollViewport, savedImportPropScrollY);
 	importListScrollViewport = {};
 	importPropScrollViewport = {};
 
-	UI::DestroyChildren(importMenuBackdrop);
-	if (!ProjectManager::HasActiveProject()) { return; }
+	if (!ProjectManager::HasActiveProject()) { EditorModalManager::Close(); return; }
 
 	if (stagedImports.Empty())
 	{
-		SetEntityHidden(importMenuBackdrop, true);
+		EditorModalManager::Close();
 		return;
 	}
 
 	selectedImportIndex = Math::Clamp(selectedImportIndex, 0, (I32)stagedImports.Size() - 1);
 
-	Vector2 vp = UI::WindowSize();
-	F32 cardW = Math::Clamp(vp.x - 32.0f, 600.0f, 820.0f);
-	F32 cardH = Math::Clamp(vp.y - 36.0f, 440.0f, 600.0f);
-	F32 pad = 16.0f;
-
-	importMenuCard = UI::CreatePanel(
-		{ { (vp.x - cardW) * 0.5f, (vp.y - cardH) * 0.5f }, { cardW, cardH } },
-		ColSurfaceAlt, importMenuBackdrop
+	EditorUI::ModalFrame mf = EditorUI::BeginModal(
+		EditorModalManager::Backdrop(),
+		String(FORMAT, "Import Assets (", stagedImports.Size(), " queued)"),
+		600.0f, 820.0f, 440.0f, 600.0f, 16.0f, 20.0f, 36.0f
 	);
-	SetPanelBorder(importMenuCard, 1.0f, ColBorderSubtle, 8.0f);
-
-	String titleStr(FORMAT, "Import Assets (", stagedImports.Size(), " queued)");
-	Entity title = UI::CreateText(
-		{ { pad, 12_px }, { cardW - pad * 2.0f, 26_px } },
-		titleStr, 20_px, false, true, ColTextPrimary, importMenuCard
-	);
-	title.AddComponent<UIIgnoreHitTest>();
+	Entity importMenuCard = mf.card;
+	const F32 cardW = mf.cardW;
+	const F32 cardH = mf.cardH;
+	const F32 pad = mf.pad;
 
 	const F32 bodyTop = 46.0f;
 	const F32 footerH = 48.0f;
@@ -408,18 +332,15 @@ void Editor::BuildImportModal()
 	const F32 rightW = (cardW - pad * 3.0f) - leftW;
 	const F32 rightX = pad * 2.0f + leftW;
 
-	Entity listBox = UI::CreatePanel({ { pad, bodyTop }, { leftW, bodyH } }, ColSurface, importMenuCard);
-	SetPanelBorder(listBox, 1.0f, ColBorderSubtle, 5.0f);
+	Entity listBox = UI::CreatePanel({ { pad, bodyTop }, { leftW, bodyH } }, EditorTheme::Surface, importMenuCard);
+	UI::SetBorder(listBox, 1.0f, EditorTheme::BorderSubtle, 5.0f);
 
 	const F32 addBtnBarH = 36.0f;
 	ScrollAreaEntities listScroll = UI::CreateScrollArea(
 		{ { 0_px, 0_px }, { 100_pw, Math::Max(60.0f, bodyH - addBtnBarH) } }, listBox, true
 	);
 	importListScrollViewport = listScroll.viewport;
-	if (savedImportListScrollY != 0.0f)
-	{
-		Registry::GetComponent<UIScrollArea>(listScroll.viewport.Id()).scrollOffset.y = savedImportListScrollY;
-	}
+	EditorUI::RestoreScrollOffset(listScroll.viewport, savedImportListScrollY);
 
 	const F32 rowW = Math::Max(80.0f, leftW - 22.0f);
 	F32 ly = 6.0f;
@@ -428,15 +349,15 @@ void Editor::BuildImportModal()
 		const StagedImportItem& item = stagedImports[i];
 		const bool isSelected = ((I32)i == selectedImportIndex);
 
-		Color rowBg = isSelected ? ColButtonActive : ColSurfaceAlt;
+		Color rowBg = isSelected ? EditorTheme::ButtonActive : EditorTheme::SurfaceAlt;
 		Button rowBtn = UI::CreateButton({ { 6_px, ly }, { rowW - 28.0f, 32_px } }, "", rowBg, listScroll.content, true, true);
 		UIPanel& rp = Registry::GetComponent<UIPanel>(rowBtn.entity.Id());
 		rp.borderThickness = isSelected ? 1.5f : 1.0f;
-		rp.borderColor = isSelected ? ColSelectionGold : ColBorderSubtle;
+		rp.borderColor = isSelected ? EditorTheme::SelectionGold : EditorTheme::BorderSubtle;
 
 		String label(FORMAT, ImportTypeBadge(item.type, item.isCookedCopy), " ", item.sourcePath.FilenameView());
 		Entity lbl = UI::CreateText({ { 8_px, 0_px }, { Math::Max(40.0f, rowW - 44.0f), 32_px } },
-			label, 12_px, false, true, ColTextPrimary, rowBtn.entity);
+			label, 12_px, false, true, EditorTheme::TextPrimary, rowBtn.entity);
 		lbl.GetComponent<UIText>().verticalCenter = true;
 		lbl.AddComponent<UIIgnoreHitTest>();
 
@@ -444,7 +365,7 @@ void Editor::BuildImportModal()
 		UI::RegisterAction(rowBtn.interactable.onClickName, [i]() {
 			selectedImportIndex = (I32)i;
 			savedImportPropScrollY = 0.0f;
-			importModalDirty = true;
+			EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 		});
 
 		Button remBtn = UI::CreateButton({ { 6.0f + rowW - 24.0f, ly + 3.0f }, { 24_px, 26_px } }, "x", { 0.36f, 0.20f, 0.22f, 1.0f }, listScroll.content, true, true);
@@ -457,7 +378,7 @@ void Editor::BuildImportModal()
 				{
 					selectedImportIndex = Math::Max(0, (I32)stagedImports.Size() - 1);
 				}
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			}
 		});
 
@@ -466,24 +387,21 @@ void Editor::BuildImportModal()
 
 	Button addMoreBtn = UI::CreateButton(
 		{ { 6_px, bodyH - addBtnBarH + 4.0f }, { Math::Max(60.0f, leftW - 12.0f), 28_px } },
-		"+ Add Files...", ColButtonIdle, listBox, true, true
+		"+ Add Files...", EditorTheme::ButtonIdle, listBox, true, true
 	);
 	addMoreBtn.interactable.onClickName = "Imp_AddMore";
 	UI::RegisterAction("Imp_AddMore", []() {
 		Vector<Path> more = Platform::OpenAssetFilesDialog();
 		for (const Path& p : more) { StageImportPath(p, {}); }
-		if (!more.Empty()) { importModalDirty = true; }
+		if (!more.Empty()) { EditorModalManager::MarkDirty(EditorModalId::ImportAssets); }
 	});
 
-	Entity propBox = UI::CreatePanel({ { rightX, bodyTop }, { rightW, bodyH } }, ColSurface, importMenuCard);
-	SetPanelBorder(propBox, 1.0f, ColBorderSubtle, 5.0f);
+	Entity propBox = UI::CreatePanel({ { rightX, bodyTop }, { rightW, bodyH } }, EditorTheme::Surface, importMenuCard);
+	UI::SetBorder(propBox, 1.0f, EditorTheme::BorderSubtle, 5.0f);
 
 	ScrollAreaEntities propScroll = UI::CreateScrollArea({ { 0_px, 0_px }, { 100_pw, 100_ph } }, propBox, true);
 	importPropScrollViewport = propScroll.viewport;
-	if (savedImportPropScrollY != 0.0f)
-	{
-		Registry::GetComponent<UIScrollArea>(propScroll.viewport.Id()).scrollOffset.y = savedImportPropScrollY;
-	}
+	EditorUI::RestoreScrollOffset(propScroll.viewport, savedImportPropScrollY);
 
 	StagedImportItem& active = stagedImports[selectedImportIndex];
 	const F32 propPad = 12.0f;
@@ -491,38 +409,40 @@ void Editor::BuildImportModal()
 	F32 y = 8.0f;
 
 	Entity fileHdr = UI::CreateText({ { propPad, y }, { propW, 20_px } },
-		String(active.sourcePath.FilenameView()), 15_px, false, true, ColTextPrimary, propScroll.content);
+		String(active.sourcePath.FilenameView()), 15_px, false, true, EditorTheme::TextPrimary, propScroll.content);
 	fileHdr.AddComponent<UIIgnoreHitTest>();
 	y += 22.0f;
 
 	String dstPreview = "Target: " + BuildPreviewVirtualPath(active.sourcePath, active.type, active.options.subFolder);
 	Entity dstTxt = UI::CreateText({ { propPad, y }, { propW, 18_px } },
-		dstPreview, 12_px, false, true, ColTextMuted, propScroll.content);
+		dstPreview, 12_px, false, true, EditorTheme::TextMuted, propScroll.content);
 	dstTxt.AddComponent<UIIgnoreHitTest>();
 	y += 24.0f;
 
-	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Destination Subfolder (optional, e.g. tiles)", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Destination Subfolder (optional, e.g. tiles)", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 18.0f;
 
-	Entity subIn = UI::CreateTextInput({ { propPad, y }, { propW, 30_px } }, propScroll.content, true);
-	SetTextInputValue(subIn, active.options.subFolder, "Root folder (leave empty)...");
-	Registry::GetComponent<UITextInput>(subIn.Id()).onChangeName = "Imp_SubFolderChanged";
-	UI::RegisterAction("Imp_SubFolderChanged", [subIn]() {
-		if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size() && Registry::IsAlive(subIn.Id()))
-		{
-			stagedImports[selectedImportIndex].options.subFolder = Registry::GetComponent<UITextInput>(subIn.Id()).text;
-		}
-	});
+	Entity subIn = UI::CreateTextInput(
+		{ { propPad, y }, { propW, 30_px } },
+		[](const String& txt) {
+			if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
+			{
+				stagedImports[selectedImportIndex].options.subFolder = txt;
+			}
+		},
+		{}, propScroll.content, true
+	);
+	UI::SetTextInputText(subIn, active.options.subFolder, "Root folder (leave empty)...");
 	y += 38.0f;
 
-	UI::CreatePanel({ { propPad, y }, { propW, 1_px } }, ColBorderSubtle, propScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreatePanel({ { propPad, y }, { propW, 1_px } }, EditorTheme::BorderSubtle, propScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 10.0f;
 
 	if (active.isCookedCopy)
 	{
 		Entity note = UI::CreateText({ { propPad, y }, { propW, 48_px } },
 			"Pre-cooked Nihility asset. It will be copied directly into your project's assets folder.",
-			13_px, true, false, ColTextMuted, propScroll.content);
+			13_px, true, false, EditorTheme::TextMuted, propScroll.content);
 		note.AddComponent<UIIgnoreHitTest>();
 		y += 56.0f;
 	}
@@ -530,21 +450,21 @@ void Editor::BuildImportModal()
 	{
 		TextureImportOptions& tex = active.options.texture;
 
-		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Texture Usage & Color Space", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Texture Usage & Color Space", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 20.0f;
 
 		F32 thirdW = (propW - 12.0f) / 3.0f;
 		auto MakeUsageBtn = [&](U32 idx, const char* lbl, TextureUsage u) {
 			Button b = UI::CreateButton(
 				{ { propPad + (thirdW + 6.0f) * (F32)idx, y }, { thirdW, 28_px } },
-				lbl, (tex.usage == u) ? ColButtonActive : ColButtonIdle, propScroll.content, true, true
+				lbl, (tex.usage == u) ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle, propScroll.content, true, true
 			);
 			b.interactable.onClickName = String(FORMAT, "Imp_TexUsage_", idx);
 			UI::RegisterAction(b.interactable.onClickName, [u]() {
 				if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
 				{
 					stagedImports[selectedImportIndex].options.texture.usage = u;
-					importModalDirty = true;
+					EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 				}
 			});
 		};
@@ -558,11 +478,11 @@ void Editor::BuildImportModal()
 			: (tex.usage == TextureUsage::NormalMap)
 				? "BC7 UNORM (linear) with linear weights for tangent-space normal maps."
 				: "BC7 UNORM (linear) with linear weights for masks, roughness, or data.";
-		UI::CreateText({ { propPad, y }, { propW, 18_px } }, usageHint, 12_px, false, true, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { propPad, y }, { propW, 18_px } }, usageHint, 12_px, false, true, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 24.0f;
 
 		F32 halfW = (propW - 6.0f) * 0.5f;
-		Button pixPreset = UI::CreateButton({ { propPad, y }, { halfW, 26_px } }, "Preset: Pixel Art", ColButtonIdle, propScroll.content, true, true);
+		Button pixPreset = UI::CreateButton({ { propPad, y }, { halfW, 26_px } }, "Preset: Pixel Art", EditorTheme::ButtonIdle, propScroll.content, true, true);
 		pixPreset.interactable.onClickName = "Imp_PresetPixel";
 		UI::RegisterAction("Imp_PresetPixel", []() {
 			if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
@@ -571,11 +491,11 @@ void Editor::BuildImportModal()
 				t.filterMode = FilterMode::Point;
 				t.mipMapSampleMode = MipMapSampleMode::Nearest;
 				t.edgeSampleMode = EdgeSampleMode::ClampToEdge;
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			}
 		});
 
-		Button smoothPreset = UI::CreateButton({ { propPad + halfW + 6.0f, y }, { halfW, 26_px } }, "Preset: Smooth / Tiled", ColButtonIdle, propScroll.content, true, true);
+		Button smoothPreset = UI::CreateButton({ { propPad + halfW + 6.0f, y }, { halfW, 26_px } }, "Preset: Smooth / Tiled", EditorTheme::ButtonIdle, propScroll.content, true, true);
 		smoothPreset.interactable.onClickName = "Imp_PresetSmooth";
 		UI::RegisterAction("Imp_PresetSmooth", []() {
 			if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
@@ -584,26 +504,26 @@ void Editor::BuildImportModal()
 				t.filterMode = FilterMode::Linear;
 				t.mipMapSampleMode = MipMapSampleMode::Linear;
 				t.edgeSampleMode = EdgeSampleMode::Repeat;
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			}
 		});
 		y += 34.0f;
 
-		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "SAMPLER SETTINGS", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "SAMPLER SETTINGS", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 20.0f;
 
 		auto AddCycleRow = [&](const String& key, const String& label, Function<void()> onPrev, Function<void()> onNext) {
-			Button prevBtn = UI::CreateButton({ { propPad, y }, { 26_px, 26_px } }, "<", ColButtonIdle, propScroll.content, true, true);
+			Button prevBtn = UI::CreateButton({ { propPad, y }, { 26_px, 26_px } }, "<", EditorTheme::ButtonIdle, propScroll.content, true, true);
 			prevBtn.interactable.onClickName = "Imp_Prev_" + key;
 			UI::RegisterAction(prevBtn.interactable.onClickName, Move(onPrev));
 
 			Entity valTxt = UI::CreateText({ { propPad + 30.0f, y }, { Math::Max(60.0f, propW - 60.0f), 26_px } },
-				label, 12_px, false, true, ColTextPrimary, propScroll.content);
+				label, 12_px, false, true, EditorTheme::TextPrimary, propScroll.content);
 			valTxt.GetComponent<UIText>().verticalCenter = true;
 			valTxt.GetComponent<UIText>().alignment = TextAlignment::Center;
 			valTxt.AddComponent<UIIgnoreHitTest>();
 
-			Button nextBtn = UI::CreateButton({ { propPad + propW - 26.0f, y }, { 26_px, 26_px } }, ">", ColButtonIdle, propScroll.content, true, true);
+			Button nextBtn = UI::CreateButton({ { propPad + propW - 26.0f, y }, { 26_px, 26_px } }, ">", EditorTheme::ButtonIdle, propScroll.content, true, true);
 			nextBtn.interactable.onClickName = "Imp_Next_" + key;
 			UI::RegisterAction(nextBtn.interactable.onClickName, Move(onNext));
 
@@ -614,64 +534,64 @@ void Editor::BuildImportModal()
 			[]() {
 				TextureImportOptions& t = stagedImports[selectedImportIndex].options.texture;
 				t.filterMode = (t.filterMode == FilterMode::Point) ? FilterMode::Linear : FilterMode::Point;
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			},
 			[]() {
 				TextureImportOptions& t = stagedImports[selectedImportIndex].options.texture;
 				t.filterMode = (t.filterMode == FilterMode::Point) ? FilterMode::Linear : FilterMode::Point;
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			});
 
 		AddCycleRow("MipMode", String("Mipmap Filter: ") + MipModeName(tex.mipMapSampleMode),
 			[]() {
 				TextureImportOptions& t = stagedImports[selectedImportIndex].options.texture;
 				t.mipMapSampleMode = (t.mipMapSampleMode == MipMapSampleMode::Nearest) ? MipMapSampleMode::Linear : MipMapSampleMode::Nearest;
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			},
 			[]() {
 				TextureImportOptions& t = stagedImports[selectedImportIndex].options.texture;
 				t.mipMapSampleMode = (t.mipMapSampleMode == MipMapSampleMode::Nearest) ? MipMapSampleMode::Linear : MipMapSampleMode::Nearest;
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			});
 
 		AddCycleRow("EdgeMode", String("Wrap / Edge: ") + EdgeModeName(tex.edgeSampleMode),
 			[]() {
 				TextureImportOptions& t = stagedImports[selectedImportIndex].options.texture;
 				t.edgeSampleMode = CycleEdgeMode(t.edgeSampleMode, -1);
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			},
 			[]() {
 				TextureImportOptions& t = stagedImports[selectedImportIndex].options.texture;
 				t.edgeSampleMode = CycleEdgeMode(t.edgeSampleMode, 1);
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			});
 
 		AddCycleRow("BorderCol", String("Border Color: ") + BorderColorName(tex.borderColor),
 			[]() {
 				TextureImportOptions& t = stagedImports[selectedImportIndex].options.texture;
 				t.borderColor = CycleBorderColor(t.borderColor, -1);
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			},
 			[]() {
 				TextureImportOptions& t = stagedImports[selectedImportIndex].options.texture;
 				t.borderColor = CycleBorderColor(t.borderColor, 1);
-				importModalDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 			});
 
-		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "BC7 Compression Quality", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "BC7 Compression Quality", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 20.0f;
 
 		auto MakeQualBtn = [&](U32 idx, const char* lbl, U32 uber) {
 			Button b = UI::CreateButton(
 				{ { propPad + (thirdW + 6.0f) * (F32)idx, y }, { thirdW, 26_px } },
-				lbl, (tex.compressionQuality == uber) ? ColButtonActive : ColButtonIdle, propScroll.content, true, true
+				lbl, (tex.compressionQuality == uber) ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle, propScroll.content, true, true
 			);
 			b.interactable.onClickName = String(FORMAT, "Imp_TexQual_", idx);
 			UI::RegisterAction(b.interactable.onClickName, [uber]() {
 				if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
 				{
 					stagedImports[selectedImportIndex].options.texture.compressionQuality = uber;
-					importModalDirty = true;
+					EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 				}
 			});
 		};
@@ -680,14 +600,16 @@ void Editor::BuildImportModal()
 		MakeQualBtn(2, "High", 4);
 		y += 34.0f;
 
-		Entity mipCb = UI::CreateCheckbox({ { propPad, y }, { 18_px, 18_px } }, "Generate Mipmaps", tex.generateMipmaps, propScroll.content, true);
-		Registry::GetComponent<UICheckbox>(mipCb.Id()).onToggleName = "Imp_TexMips";
-		UI::RegisterAction("Imp_TexMips", [mipCb]() {
-			if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size() && Registry::IsAlive(mipCb.Id()))
-			{
-				stagedImports[selectedImportIndex].options.texture.generateMipmaps = Registry::GetComponent<UICheckbox>(mipCb.Id()).checked;
-			}
-		});
+		UI::CreateCheckbox(
+			{ { propPad, y }, { 18_px, 18_px } }, "Generate Mipmaps", tex.generateMipmaps,
+			[](bool checked) {
+				if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
+				{
+					stagedImports[selectedImportIndex].options.texture.generateMipmaps = checked;
+				}
+			},
+			propScroll.content, true
+		);
 		y += 28.0f;
 	}
 	else if (active.type == AssetType::Audio)
@@ -695,20 +617,20 @@ void Editor::BuildImportModal()
 		AudioImportOptions& aud = active.options.audio;
 		F32 thirdW = (propW - 12.0f) / 3.0f;
 
-		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Audio Encoding Mode", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Audio Encoding Mode", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 20.0f;
 
 		auto MakeAudModeBtn = [&](U32 idx, const char* lbl, AudioImportMode m) {
 			Button b = UI::CreateButton(
 				{ { propPad + (thirdW + 6.0f) * (F32)idx, y }, { thirdW, 28_px } },
-				lbl, (aud.mode == m) ? ColButtonActive : ColButtonIdle, propScroll.content, true, true
+				lbl, (aud.mode == m) ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle, propScroll.content, true, true
 			);
 			b.interactable.onClickName = String(FORMAT, "Imp_AudMode_", idx);
 			UI::RegisterAction(b.interactable.onClickName, [m]() {
 				if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
 				{
 					stagedImports[selectedImportIndex].options.audio.mode = m;
-					importModalDirty = true;
+					EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 				}
 			});
 		};
@@ -717,21 +639,21 @@ void Editor::BuildImportModal()
 		MakeAudModeBtn(2, "Vorbis", AudioImportMode::ForceVorbis);
 		y += 36.0f;
 
-		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Vorbis Quality (when streaming)", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Vorbis Quality (when streaming)", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 20.0f;
 
 		auto MakeVorbisQBtn = [&](U32 idx, const char* lbl, F32 q) {
 			bool activeQ = Math::Abs(aud.vorbisQuality - q) < 0.05f;
 			Button b = UI::CreateButton(
 				{ { propPad + (thirdW + 6.0f) * (F32)idx, y }, { thirdW, 26_px } },
-				lbl, activeQ ? ColButtonActive : ColButtonIdle, propScroll.content, true, true
+				lbl, activeQ ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle, propScroll.content, true, true
 			);
 			b.interactable.onClickName = String(FORMAT, "Imp_AudQual_", idx);
 			UI::RegisterAction(b.interactable.onClickName, [q]() {
 				if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
 				{
 					stagedImports[selectedImportIndex].options.audio.vorbisQuality = q;
-					importModalDirty = true;
+					EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 				}
 			});
 		};
@@ -746,20 +668,20 @@ void Editor::BuildImportModal()
 		F32 thirdW = (propW - 12.0f) / 3.0f;
 		F32 halfW = (propW - 6.0f) * 0.5f;
 
-		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "MTSDF Glyph Resolution", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "MTSDF Glyph Resolution", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 20.0f;
 
 		auto MakeFontSizeBtn = [&](U32 idx, const char* lbl, U8 sz) {
 			Button b = UI::CreateButton(
 				{ { propPad + (thirdW + 6.0f) * (F32)idx, y }, { thirdW, 28_px } },
-				lbl, (fnt.glyphSize == sz) ? ColButtonActive : ColButtonIdle, propScroll.content, true, true
+				lbl, (fnt.glyphSize == sz) ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle, propScroll.content, true, true
 			);
 			b.interactable.onClickName = String(FORMAT, "Imp_FontSz_", idx);
 			UI::RegisterAction(b.interactable.onClickName, [sz]() {
 				if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
 				{
 					stagedImports[selectedImportIndex].options.font.glyphSize = sz;
-					importModalDirty = true;
+					EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 				}
 			});
 		};
@@ -768,21 +690,21 @@ void Editor::BuildImportModal()
 		MakeFontSizeBtn(2, "64 px", 64);
 		y += 36.0f;
 
-		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "MTSDF Pixel Range", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "MTSDF Pixel Range", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 20.0f;
 
 		auto MakeFontRangeBtn = [&](U32 idx, const char* lbl, F32 r) {
 			bool activeR = Math::Abs(fnt.pxRange - r) < 0.2f;
 			Button b = UI::CreateButton(
 				{ { propPad + (halfW + 6.0f) * (F32)idx, y }, { halfW, 26_px } },
-				lbl, activeR ? ColButtonActive : ColButtonIdle, propScroll.content, true, true
+				lbl, activeR ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle, propScroll.content, true, true
 			);
 			b.interactable.onClickName = String(FORMAT, "Imp_FontRng_", idx);
 			UI::RegisterAction(b.interactable.onClickName, [r]() {
 				if (selectedImportIndex >= 0 && selectedImportIndex < (I32)stagedImports.Size())
 				{
 					stagedImports[selectedImportIndex].options.font.pxRange = r;
-					importModalDirty = true;
+					EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 				}
 			});
 		};
@@ -793,10 +715,10 @@ void Editor::BuildImportModal()
 
 	if (stagedImports.Size() > 1)
 	{
-		UI::CreatePanel({ { propPad, y }, { propW, 1_px } }, ColBorderSubtle, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreatePanel({ { propPad, y }, { propW, 1_px } }, EditorTheme::BorderSubtle, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 10.0f;
 
-		Button applyAllBtn = UI::CreateButton({ { propPad, y }, { propW, 28_px } }, "Apply Settings & Subfolder to All Queued", ColButtonIdle, propScroll.content, true, true);
+		Button applyAllBtn = UI::CreateButton({ { propPad, y }, { propW, 28_px } }, "Apply Settings & Subfolder to All Queued", EditorTheme::ButtonIdle, propScroll.content, true, true);
 		applyAllBtn.interactable.onClickName = "Imp_ApplyAll";
 		UI::RegisterAction("Imp_ApplyAll", []() {
 			if (selectedImportIndex < 0 || selectedImportIndex >= (I32)stagedImports.Size()) { return; }
@@ -812,7 +734,7 @@ void Editor::BuildImportModal()
 				}
 			}
 			SetStatusToast("Applied import settings to all queued assets.");
-			importModalDirty = true;
+			EditorModalManager::MarkDirty(EditorModalId::ImportAssets);
 		});
 		y += 36.0f;
 	}
@@ -823,7 +745,7 @@ void Editor::BuildImportModal()
 	F32 footBtnW = 148.0f;
 
 	String importBtnLbl(FORMAT, "Import (", stagedImports.Size(), ")");
-	Button confirmBtn = UI::CreateButton({ { cardW - pad - footBtnW * 2.0f - 10.0f, footY }, { footBtnW, 34_px } }, importBtnLbl, ColPlayActive, importMenuCard, true, true);
+	Button confirmBtn = UI::CreateButton({ { cardW - pad - footBtnW * 2.0f - 10.0f, footY }, { footBtnW, 34_px } }, importBtnLbl, EditorTheme::PlayActive, importMenuCard, true, true);
 	confirmBtn.interactable.onClickName = "Imp_Confirm";
 	UI::RegisterAction("Imp_Confirm", []() {
 		U32 count = (U32)stagedImports.Size();
@@ -833,26 +755,21 @@ void Editor::BuildImportModal()
 		}
 		stagedImports.Clear();
 		UI::ClearFocus();
-		SetEntityHidden(importMenuBackdrop, true);
+		EditorModalManager::Close();
 		if (count > 0)
 		{
 			SetStatusToast(String(FORMAT, "Importing ", count, " asset(s)..."));
 		}
 	});
 
-	Button cancelBtn = UI::CreateButton({ { cardW - pad - footBtnW, footY }, { footBtnW, 34_px } }, "Cancel", ColButtonIdle, importMenuCard, true, true);
+	Button cancelBtn = UI::CreateButton({ { cardW - pad - footBtnW, footY }, { footBtnW, 34_px } }, "Cancel", EditorTheme::ButtonIdle, importMenuCard, true, true);
 	cancelBtn.interactable.onClickName = "Imp_Cancel";
 	UI::RegisterAction("Imp_Cancel", []() {
 		stagedImports.Clear();
 		UI::ClearFocus();
-		SetEntityHidden(importMenuBackdrop, true);
+		EditorModalManager::Close();
 	});
 
-	MarkSubtreeNoSerialization(importMenuBackdrop);
-	if (!Registry::HasComponent<UIHidden>(importMenuBackdrop.Id()))
-	{
-		UI::BringWindowToFront(importMenuBackdrop.Id());
-	}
 }
 
 void Editor::ProcessFileDrops()

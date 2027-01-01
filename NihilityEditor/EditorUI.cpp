@@ -1,120 +1,15 @@
 #include "EditorUI.hpp"
+#include "Editor.hpp"
+#include "Rendering/Renderer.hpp"
+#include "Resources/Resources.hpp"
+#include "../Assets/shaders/includes/ShaderTypes.h"
 
-#include <cstdio>
-#include <cstdlib>
 #include <cmath>
 #include <algorithm>
 #include <memory>
 
 namespace EditorUI
 {
-	void SetHidden(Entity entity, bool hidden)
-	{
-		if (!entity.Valid() || !Registry::IsAlive(entity.Id())) { return; }
-		const bool has = Registry::HasComponent<UIHidden>(entity.Id());
-		if (hidden && !has) { Registry::AddComponent<UIHidden>(entity.Id()); }
-		if (!hidden && has) { Registry::RemoveComponent<UIHidden>(entity.Id()); }
-	}
-
-	void MarkNoSerialization(Entity root)
-	{
-		if (!root.Valid() || !Registry::IsAlive(root.Id())) { return; }
-		if (!Registry::HasComponent<NoSerialization>(root.Id()))
-		{
-			Registry::AddComponent<NoSerialization>(root.Id());
-		}
-		if (!Registry::HasComponent<UIEditorElement>(root.Id()))
-		{
-			Registry::AddComponent<UIEditorElement>(root.Id());
-		}
-		if (Registry::GetSet<UIHierarchy>().Has(root.Id()))
-		{
-			for (Entity child : Registry::GetComponent<UIHierarchy>(root.Id()).children)
-			{
-				MarkNoSerialization(child);
-			}
-		}
-	}
-
-	void SetRectPixels(Entity entity, F32 x, F32 y, F32 w, F32 h)
-	{
-		if (!entity.Valid() || !Registry::IsAlive(entity.Id()) || !Registry::HasComponent<UIRect>(entity.Id())) { return; }
-		UIRect& r = Registry::GetComponent<UIRect>(entity.Id());
-		r.pos = { UIValue(x), UIValue(y) };
-		r.size = { UIValue(Math::Max(0.0f, w)), UIValue(Math::Max(0.0f, h)) };
-	}
-
-	void SetBorder(Entity entity, F32 thickness, const Color& color, F32 radius)
-	{
-		if (!entity.Valid() || !Registry::IsAlive(entity.Id()) || !Registry::HasComponent<UIPanel>(entity.Id())) { return; }
-		UIPanel& panel = Registry::GetComponent<UIPanel>(entity.Id());
-		panel.borderThickness = thickness;
-		panel.borderColor = color;
-		if (radius >= 0.0f) { panel.cornerRadius = radius; }
-	}
-
-	void SetInputValue(Entity inputEntity, const String& value, const String& hint)
-	{
-		if (!inputEntity.Valid() || !Registry::IsAlive(inputEntity.Id()) || !Registry::HasComponent<UITextInput>(inputEntity.Id())) { return; }
-		UITextInput& input = Registry::GetComponent<UITextInput>(inputEntity.Id());
-		if (!hint.Empty()) { input.hintText = hint; }
-		UI::SetTextInputText(inputEntity, value);
-	}
-
-	void SetButtonColor(Entity btnEntity, const Color& bgColor)
-	{
-		if (!btnEntity.Valid() || !Registry::IsAlive(btnEntity.Id())) { return; }
-		if (Registry::HasComponent<UIPanel>(btnEntity.Id()))
-		{
-			Registry::GetComponent<UIPanel>(btnEntity.Id()).color = bgColor;
-		}
-		if (Registry::GetSet<UIHierarchy>().Has(btnEntity.Id()))
-		{
-			for (Entity child : Registry::GetComponent<UIHierarchy>(btnEntity.Id()).children)
-			{
-				if (child.Valid() && Registry::IsAlive(child.Id()) && Registry::HasComponent<UIText>(child.Id()))
-				{
-					Registry::GetComponent<UIText>(child.Id()).color = bgColor.GetContrastTextColor();
-				}
-			}
-		}
-	}
-
-	void SetCheckboxVisual(Entity cbEntity, bool checked)
-	{
-		if (!cbEntity.Valid() || !Registry::IsAlive(cbEntity.Id()) || !Registry::HasComponent<UICheckbox>(cbEntity.Id())) { return; }
-		UICheckbox& cb = Registry::GetComponent<UICheckbox>(cbEntity.Id());
-		cb.checked = checked;
-		if (Registry::HasComponent<UIPanel>(cbEntity.Id()))
-		{
-			Registry::GetComponent<UIPanel>(cbEntity.Id()).color = checked ? cb.checkedColor : cb.uncheckedColor;
-		}
-		if (cb.checkMarkEntity != U32_MAX && Registry::IsAlive(cb.checkMarkEntity) && Registry::HasComponent<UIPanel>(cb.checkMarkEntity))
-		{
-			Registry::GetComponent<UIPanel>(cb.checkMarkEntity).color.a = checked ? 1.0f : 0.0f;
-		}
-	}
-
-	String FormatFloat(F32 value, I32 decimals)
-	{
-		if (std::abs(value) < 1e-5f) { value = 0.0f; }
-		char buf[64]{};
-		if (decimals <= 0) { std::snprintf(buf, sizeof(buf), "%.0f", value); }
-		else if (decimals == 1) { std::snprintf(buf, sizeof(buf), "%.1f", value); }
-		else { std::snprintf(buf, sizeof(buf), "%.2f", value); }
-		return String(buf);
-	}
-
-	bool TryParseFloat(const String& s, F32& outVal)
-	{
-		if (s.Empty() || s == "-" || s == "." || s == "-.") { return false; }
-		char* end = nullptr;
-		F32 v = std::strtof(s.CStr(), &end);
-		if (end == s.CStr()) { return false; }
-		outVal = v;
-		return true;
-	}
-
 	bool IsValidFileName(StringView name)
 	{
 		if (name.Empty() || name.Back() == ' ' || name.Back() == '.') { return false; }
@@ -151,82 +46,186 @@ namespace EditorUI
 		return assets[nextIdx].assetKey;
 	}
 
-	Entity CreateDivider(Entity parent, F32 x, F32 y, F32 width)
+	// ---- Modal Card Scaffolding ----
+
+	ModalFrame BeginModal(
+		Entity backdrop,
+		const String& title,
+		F32 minW, F32 maxW,
+		F32 minH, F32 maxH,
+		F32 pad,
+		F32 titleFontSize,
+		F32 viewportMargin)
 	{
-		Entity line = UI::CreatePanel({ { x, y }, { width, 1_px } }, EditorTheme::BorderSubtle, parent);
-		line.AddComponent<UIIgnoreHitTest>();
-		return line;
+		UI::DestroyChildren(backdrop);
+
+		const Vector2 vp = UI::WindowSize();
+		ModalFrame mf{};
+		mf.backdrop = backdrop;
+		mf.pad = pad;
+		mf.cardW = Math::Clamp(vp.x - viewportMargin, minW, maxW);
+		mf.cardH = Math::Clamp(vp.y - viewportMargin, minH, maxH);
+		mf.innerW = mf.cardW - pad * 2.0f;
+
+		mf.card = UI::CreatePanel(
+			{ { (vp.x - mf.cardW) * 0.5f, (vp.y - mf.cardH) * 0.5f }, { mf.cardW, mf.cardH } },
+			EditorTheme::SurfaceAlt, backdrop
+		);
+		UI::SetBorder(mf.card, 1.0f, EditorTheme::BorderSubtle, 8.0f);
+
+		if (!title.Empty())
+		{
+			UI::CreateLabel({ { pad, 14_px }, { mf.innerW, 26_px } }, title, titleFontSize, EditorTheme::TextPrimary, mf.card, false, false, true);
+			mf.contentY = 48.0f;
+		}
+		else
+		{
+			mf.contentY = pad;
+		}
+		return mf;
 	}
 
-	Entity CreateLabel(Entity parent, F32 x, F32 y, F32 w, F32 h, const String& text, F32 fontSize, const Color& color, bool center, bool vCenter)
+	void SaveScrollOffset(Entity scrollViewport, F32& outSavedY)
 	{
-		Entity lbl = UI::CreateText({ { x, y }, { w, h } }, text, UIValue(fontSize), false, center, color, parent);
-		UIText& t = lbl.GetComponent<UIText>();
-		t.verticalCenter = vCenter;
-		if (center) { t.alignment = TextAlignment::Center; }
-		lbl.AddComponent<UIIgnoreHitTest>();
-		return lbl;
+		if (scrollViewport.Valid() && Registry::IsAlive(scrollViewport.Id()) &&
+			Registry::HasComponent<UIScrollArea>(scrollViewport.Id()))
+		{
+			outSavedY = Registry::GetComponent<UIScrollArea>(scrollViewport.Id()).scrollOffset.y;
+		}
 	}
 
-	void CreateCyclePicker(
-		Entity parent, F32 x, F32 y, F32 w, F32 h,
+	void RestoreScrollOffset(Entity scrollViewport, F32 savedY)
+	{
+		if (savedY != 0.0f && scrollViewport.Valid() && Registry::IsAlive(scrollViewport.Id()) &&
+			Registry::HasComponent<UIScrollArea>(scrollViewport.Id()))
+		{
+			Registry::GetComponent<UIScrollArea>(scrollViewport.Id()).scrollOffset.y = savedY;
+		}
+	}
+
+	// ---- Shared World-Space Editor Overlay Primitives ----
+
+	void SubmitWorldQuad(const Vector2& pos, const Vector2& size, F32 rotationRad, const Vector4& color, U32 zIndex)
+	{
+		Matrix4 model = Matrix4::Translate(Matrix4(1.0f), Vector3(pos, 0.0f));
+		if (rotationRad != 0.0f)
+		{
+			model = Matrix4::RotateRadians(model, rotationRad, Vector3(0.0f, 0.0f, 1.0f));
+		}
+		model = Matrix4::Scale(model, Vector3(size, 1.0f));
+
+		SpriteData data{};
+		data.model = model;
+		data.color = color;
+		data.uvRect = { 0.0f, 0.0f, 1.0f, 1.0f };
+		data.textureIndex = Resources::GetDefaultWhiteBindlessIndex();
+		data.normalTextureIndex = Renderer::InvalidBindlessIndex;
+		data.zIndex = zIndex;
+		data.castShadow = 0;
+		Renderer::SubmitSprite(data);
+	}
+
+	void SubmitWorldWireBox(const Vector2& center, const Vector2& halfExtents, F32 thickness, const Vector4& color, U32 zIndex)
+	{
+		const F32 w = halfExtents.x * 2.0f + thickness;
+		const F32 h = halfExtents.y * 2.0f + thickness;
+		SubmitWorldQuad({ center.x, center.y - halfExtents.y }, { w, thickness }, 0.0f, color, zIndex);
+		SubmitWorldQuad({ center.x, center.y + halfExtents.y }, { w, thickness }, 0.0f, color, zIndex);
+		SubmitWorldQuad({ center.x - halfExtents.x, center.y }, { thickness, h }, 0.0f, color, zIndex);
+		SubmitWorldQuad({ center.x + halfExtents.x, center.y }, { thickness, h }, 0.0f, color, zIndex);
+	}
+
+	void SubmitWorldLine(const Vector2& a, const Vector2& b, F32 thickness, const Vector4& color, U32 zIndex)
+	{
+		const Vector2 d = b - a;
+		const F32 len = d.Length();
+		if (len < 1e-4f) { return; }
+		const Vector2 mid = (a + b) * 0.5f;
+		const F32 angle = std::atan2(d.y, d.x);
+		SubmitWorldQuad(mid, { len, thickness }, angle, color, zIndex);
+	}
+
+	// ---- Editor Asset Drop-Target Field ----
+
+	void AssetField(
+		UIPropertyLayout& layout,
 		const String& label,
-		const String& prevAction, const String& nextAction,
-		Function<void()> onPrev, Function<void()> onNext)
+		AssetType assetType,
+		AssetId currentId,
+		const String& actionKey,
+		Function<void(const String& assetKey)> onSelectKey,
+		const UIFieldOpts& opts)
 	{
-		const F32 btnW = 24.0f;
-		Button prevBtn = UI::CreateButton({ { x, y }, { btnW, h } }, "<", EditorTheme::ButtonIdle, parent, true, true);
-		prevBtn.interactable.onClickName = prevAction;
-		UI::RegisterAction(prevAction, Move(onPrev));
+		const F32 usableW = Math::Max(60.0f, layout.width - opts.rightReserve);
+		F32 ctrlX = layout.CtrlX();
+		F32 ctrlW = layout.CtrlW(opts.rightReserve);
+		if (layout.stacked)
+		{
+			UI::CreateLabel({ { layout.x, layout.y }, { usableW, 15_px } }, label, 11.0f, opts.labelColor, layout.parent, false, false, true);
+			layout.y += 16.0f;
+			ctrlX = layout.x;
+			ctrlW = layout.width;
+		}
+		else
+		{
+			UI::CreateLabel({ { layout.x, layout.y }, { layout.labelWidth, layout.rowHeight } }, label, 11.0f, opts.labelColor, layout.parent, false, true, true);
+		}
 
-		CreateLabel(parent, x + btnW + 2.0f, y, Math::Max(24.0f, w - btnW * 2.0f - 4.0f), h, label, 11.0f, EditorTheme::TextPrimary, true, true);
+		String curName = "(None)";
+		if (currentId != InvalidAssetId)
+		{
+			const String key = AssetRegistry::GetAssetKey(currentId);
+			curName = !key.Empty() ? ShortAssetLabel(key) : String(FORMAT, "0x{:08X}", currentId);
+		}
 
-		Button nextBtn = UI::CreateButton({ { x + w - btnW, y }, { btnW, h } }, ">", EditorTheme::ButtonIdle, parent, true, true);
-		nextBtn.interactable.onClickName = nextAction;
-		UI::RegisterAction(nextAction, Move(onNext));
-	}
+		auto cb = std::make_shared<Function<void(const String&)>>(Move(onSelectKey));
 
-	Entity CreateFloatInput(
-		Entity parent, F32 x, F32 y, F32 w, F32 h,
-		F32 value, I32 decimals,
-		const String& actionName,
-		Function<void(F32)> onValue,
-		const String& hint)
-	{
-		Entity inp = UI::CreateTextInput({ { x, y }, { w, h } }, parent, true);
-		Registry::GetComponent<UITextInput>(inp.Id()).type = UITextInput::InputType::Float;
-		SetInputValue(inp, FormatFloat(value, decimals), hint);
-		Registry::GetComponent<UITextInput>(inp.Id()).onChangeName = actionName;
-		std::shared_ptr<Function<void(F32)>> cb = std::make_shared<Function<void(F32)>>(Move(onValue));
-		UI::RegisterAction(actionName, [inp, cb]() {
-			F32 parsed = 0.0f;
-			if (Registry::IsAlive(inp.Id()) && TryParseFloat(Registry::GetComponent<UITextInput>(inp.Id()).text, parsed))
-			{
-				(*cb)(parsed);
-			}
+		Entity dropSlot = UI::CreatePanel({ { ctrlX, layout.y - 1.0f }, { ctrlW, layout.rowHeight + 2.0f } }, { 0.13f, 0.14f, 0.17f, 0.90f }, layout.parent);
+		UI::SetBorder(dropSlot, 1.0f, EditorTheme::BorderSubtle, 4.0f);
+		dropSlot.AddComponent<UIIgnoreHitTest>();
+		Editor::RegisterAssetDropTarget(dropSlot, assetType, [cb](const AssetEntry& dropped) {
+			if (*cb) { (*cb)(dropped.assetKey); }
 		});
-		return inp;
-	}
 
-	Entity CreateIntInput(
-		Entity parent, F32 x, F32 y, F32 w, F32 h,
-		I32 value,
-		const String& actionName,
-		Function<void(I32)> onValue,
-		const String& hint)
-	{
-		Entity inp = UI::CreateTextInput({ { x, y }, { w, h } }, parent, true);
-		Registry::GetComponent<UITextInput>(inp.Id()).type = UITextInput::InputType::Integer;
-		SetInputValue(inp, String(FORMAT, value), hint);
-		Registry::GetComponent<UITextInput>(inp.Id()).onChangeName = actionName;
-		std::shared_ptr<Function<void(I32)>> cb = std::make_shared<Function<void(I32)>>(Move(onValue));
-		UI::RegisterAction(actionName, [inp, cb]() {
-			if (Registry::IsAlive(inp.Id()))
+		F32 thumbOff = 0.0f;
+		if (assetType == AssetType::Texture)
+		{
+			Entity thumb = UI::CreatePanel({ { ctrlX, layout.y }, { layout.rowHeight, layout.rowHeight } }, { 1.0f, 1.0f, 1.0f, 1.0f }, layout.parent);
+			UI::SetBorder(thumb, 1.0f, EditorTheme::BorderSubtle, 3.0f);
+			if (currentId != InvalidAssetId)
 			{
-				const I32 parsed = static_cast<I32>(std::strtol(Registry::GetComponent<UITextInput>(inp.Id()).text.CStr(), nullptr, 10));
-				(*cb)(parsed);
+				Resources::Load<Texture>(currentId);
+				Registry::GetComponent<UIPanel>(thumb.Id()).SetTexture(currentId);
 			}
-		});
-		return inp;
+			else
+			{
+				Registry::GetComponent<UIPanel>(thumb.Id()).color = { 0.25f, 0.25f, 0.28f, 1.0f };
+			}
+			thumb.AddComponent<UIIgnoreHitTest>();
+			thumbOff = layout.rowHeight + 4.0f;
+		}
+
+		const F32 btnW = 22.0f;
+		const F32 clrW = 26.0f;
+		const F32 nameW = Math::Max(40.0f, ctrlW - thumbOff - btnW * 2.0f - clrW - 10.0f);
+
+		const String curKey = (currentId != InvalidAssetId) ? AssetRegistry::GetAssetKey(currentId) : String();
+		auto CycleAsset = [assetType, curKey, cb](I32 dir) {
+			if (!(*cb)) { return; }
+			const String nextKey = CycleAssetKey(assetType, curKey, dir);
+			if (!nextKey.Empty()) { (*cb)(nextKey); }
+		};
+
+		UI::CreateButton({ { ctrlX + thumbOff, layout.y }, { btnW, layout.rowHeight } }, "<", [CycleAsset]() { CycleAsset(-1); }, EditorTheme::ButtonIdle, layout.parent, true, true);
+
+		UI::CreateLabel({ { ctrlX + thumbOff + btnW + 3.0f, layout.y }, { nameW, layout.rowHeight } }, curName, 11.0f, EditorTheme::TextPrimary, layout.parent, true, true, true);
+
+		UI::CreateButton({ { ctrlX + thumbOff + btnW + nameW + 6.0f, layout.y }, { btnW, layout.rowHeight } }, ">", [CycleAsset]() { CycleAsset(1); }, EditorTheme::ButtonIdle, layout.parent, true, true);
+
+		UI::CreateButton({ { ctrlX + ctrlW - clrW, layout.y }, { clrW, layout.rowHeight } }, "x", [cb]() {
+			if (*cb) { (*cb)(""); }
+		}, EditorTheme::DangerBg, layout.parent, true, true);
+
+		layout.Advance();
 	}
 }

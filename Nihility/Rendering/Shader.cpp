@@ -14,41 +14,38 @@
 
 #include <cstring>
 
-namespace
+static constexpr U32 kPrecompiledShaderMagic = 0x4853484Eu; // "NHSH"
+static constexpr U32 kPrecompiledShaderVersion = 2;
+
+using SlangCreateGlobalSession2Fn = SlangResult (*)(const SlangGlobalSessionDesc*, slang::IGlobalSession**);
+using SlangShutdownFn = void (*)();
+
+static SlangCreateGlobalSession2Fn gSlangCreateGlobalSession2 = nullptr;
+static SlangShutdownFn gSlangShutdown = nullptr;
+
+static void LogSlangDiagnostics(slang::IBlob* diagnostics, StringView context, bool isError)
 {
-	constexpr U32 kPrecompiledShaderMagic = 0x4853484Eu; // "NHSH"
-	constexpr U32 kPrecompiledShaderVersion = 2;
+	if (!diagnostics || diagnostics->getBufferSize() == 0) { return; }
 
-	using SlangCreateGlobalSession2Fn = SlangResult (*)(const SlangGlobalSessionDesc*, slang::IGlobalSession**);
-	using SlangShutdownFn = void (*)();
-
-	SlangCreateGlobalSession2Fn gSlangCreateGlobalSession2 = nullptr;
-	SlangShutdownFn gSlangShutdown = nullptr;
-
-	void LogSlangDiagnostics(slang::IBlob* diagnostics, StringView context, bool isError)
+	const C* msg = static_cast<const C*>(diagnostics->getBufferPointer());
+	if (isError)
 	{
-		if (!diagnostics || diagnostics->getBufferSize() == 0) { return; }
-
-		const C* msg = static_cast<const C*>(diagnostics->getBufferPointer());
-		if (isError)
-		{
-			Logger::Error("Slang (", context, "):\n", msg);
-		}
-		else
-		{
-			Logger::Warn("Slang (", context, "):\n", msg);
-		}
+		Logger::Error("Slang (", context, "):\n", msg);
 	}
-
-	String MakePrecompiledVirtualPath(StringView virtualPath)
+	else
 	{
-		if (virtualPath.EndsWith(".nhshader")) { return String(virtualPath); }
-		if (virtualPath.EndsWith(".slang"))
-		{
-			return String(virtualPath.SubString(0, virtualPath.Size() - 6)) + ".nhshader";
-		}
-		return String(virtualPath) + ".nhshader";
+		Logger::Warn("Slang (", context, "):\n", msg);
 	}
+}
+
+static String MakePrecompiledVirtualPath(StringView virtualPath)
+{
+	if (virtualPath.EndsWith(".nhshader")) { return String(virtualPath); }
+	if (virtualPath.EndsWith(".slang"))
+	{
+		return String(virtualPath.SubString(0, virtualPath.Size() - 6)) + ".nhshader";
+	}
+	return String(virtualPath) + ".nhshader";
 }
 
 struct CompiledShader
@@ -280,15 +277,12 @@ void Shader::ClearDiskCache()
 	Logger::Info("Shader: cleared disk shader cache.");
 }
 
-namespace
+static void AddSearchPathIfValid(Vector<String>& storage, StringView virtualDir)
 {
-	void AddSearchPathIfValid(Vector<String>& storage, StringView virtualDir)
+	Path resolved = FileIO::ResolvePath(virtualDir);
+	if (!resolved.Empty() && FileSystem::IsDirectory(resolved))
 	{
-		Path resolved = FileIO::ResolvePath(virtualDir);
-		if (!resolved.Empty() && FileSystem::IsDirectory(resolved))
-		{
-			storage.Push(resolved.Str());
-		}
+		storage.Push(resolved.Str());
 	}
 }
 

@@ -3,7 +3,7 @@
 #include "Defines.hpp"
 
 #include "Platform/Memory.hpp"
-#include "Containers/Hash.hpp"
+#include "Math/Hashing.hpp"
 #include "Containers/Array.hpp"
 #include "Containers/Vector.hpp"
 #include "Containers/Stack.hpp"
@@ -227,95 +227,92 @@ struct StringFormatter<Hashing::Hash256, Ch>
 	}
 };
 
-namespace Hashing
+template <>
+struct Hashing::Hasher<Vector2Int>
 {
-	template <>
-	struct Hasher<Vector2Int>
+	NH_NODISCARD constexpr U64 operator()(const Vector2Int& v) const noexcept
 	{
-		NH_NODISCARD constexpr U64 operator()(const Vector2Int& v) const noexcept
-		{
-			return Spatial2D(v.x, v.y);
-		}
-	};
+		return Hashing::Spatial2D(v.x, v.y);
+	}
+};
 
-	template <>
-	struct Hasher<Vector3Int>
+template <>
+struct Hashing::Hasher<Vector3Int>
+{
+	NH_NODISCARD constexpr U64 operator()(const Vector3Int& v) const noexcept
 	{
-		NH_NODISCARD constexpr U64 operator()(const Vector3Int& v) const noexcept
-		{
-			return Spatial3D(v.x, v.y, v.z);
-		}
-	};
+		return Hashing::Spatial3D(v.x, v.y, v.z);
+	}
+};
 
-	template <>
-	struct Hasher<Vector4Int>
+template <>
+struct Hashing::Hasher<Vector4Int>
+{
+	NH_NODISCARD constexpr U64 operator()(const Vector4Int& v) const noexcept
 	{
-		NH_NODISCARD constexpr U64 operator()(const Vector4Int& v) const noexcept
-		{
-			return Combine(Spatial3D(v.x, v.y, v.z), static_cast<U64>(static_cast<U32>(v.w)));
-		}
-	};
+		return Hashing::Combine(Hashing::Spatial3D(v.x, v.y, v.z), static_cast<U64>(static_cast<U32>(v.w)));
+	}
+};
 
-	template <>
-	struct Hasher<Vector2UInt>
+template <>
+struct Hashing::Hasher<Vector2UInt>
+{
+	NH_NODISCARD constexpr U64 operator()(const Vector2UInt& v) const noexcept
 	{
-		NH_NODISCARD constexpr U64 operator()(const Vector2UInt& v) const noexcept
-		{
-			return Spatial2D(static_cast<I32>(v.x), static_cast<I32>(v.y));
-		}
-	};
+		return Hashing::Spatial2D(static_cast<I32>(v.x), static_cast<I32>(v.y));
+	}
+};
 
-	template <>
-	struct Hasher<Vector3UInt>
+template <>
+struct Hashing::Hasher<Vector3UInt>
+{
+	NH_NODISCARD constexpr U64 operator()(const Vector3UInt& v) const noexcept
 	{
-		NH_NODISCARD constexpr U64 operator()(const Vector3UInt& v) const noexcept
-		{
-			return Spatial3D(static_cast<I32>(v.x), static_cast<I32>(v.y), static_cast<I32>(v.z));
-		}
-	};
+		return Hashing::Spatial3D(static_cast<I32>(v.x), static_cast<I32>(v.y), static_cast<I32>(v.z));
+	}
+};
 
-	template <>
-	struct Hasher<Vector4UInt>
+template <>
+struct Hashing::Hasher<Vector4UInt>
+{
+	NH_NODISCARD constexpr U64 operator()(const Vector4UInt& v) const noexcept
 	{
-		NH_NODISCARD constexpr U64 operator()(const Vector4UInt& v) const noexcept
-		{
-			return Combine(Spatial3D(static_cast<I32>(v.x), static_cast<I32>(v.y), static_cast<I32>(v.z)), static_cast<U64>(v.w));
-		}
-	};
+		return Hashing::Combine(Hashing::Spatial3D(static_cast<I32>(v.x), static_cast<I32>(v.y), static_cast<I32>(v.z)), static_cast<U64>(v.w));
+	}
+};
 
-	template <>
-	struct Hasher<Vector2>
+template <>
+struct Hashing::Hasher<Vector2>
+{
+	NH_NODISCARD constexpr U64 operator()(const Vector2& v) const noexcept
 	{
-		NH_NODISCARD constexpr U64 operator()(const Vector2& v) const noexcept
-		{
-			const U32 bx = (v.x == 0.0f) ? 0u : TypePun<U32>(v.x);
-			const U32 by = (v.y == 0.0f) ? 0u : TypePun<U32>(v.y);
-			return Spatial2D(static_cast<I32>(bx), static_cast<I32>(by));
-		}
-	};
+		const U32 bx = (v.x == 0.0f) ? 0u : TypePun<U32>(v.x);
+		const U32 by = (v.y == 0.0f) ? 0u : TypePun<U32>(v.y);
+		return Hashing::Spatial2D(static_cast<I32>(bx), static_cast<I32>(by));
+	}
+};
 
-	template <>
-	struct Hasher<Vector3>
+template <>
+struct Hashing::Hasher<Vector3>
+{
+	NH_NODISCARD constexpr U64 operator()(const Vector3& v) const noexcept
 	{
-		NH_NODISCARD constexpr U64 operator()(const Vector3& v) const noexcept
-		{
-			const U32 bx = (v.x == 0.0f) ? 0u : TypePun<U32>(v.x);
-			const U32 by = (v.y == 0.0f) ? 0u : TypePun<U32>(v.y);
-			const U32 bz = (v.z == 0.0f) ? 0u : TypePun<U32>(v.z);
-			return Spatial3D(static_cast<I32>(bx), static_cast<I32>(by), static_cast<I32>(bz));
-		}
-	};
+		const U32 bx = (v.x == 0.0f) ? 0u : TypePun<U32>(v.x);
+		const U32 by = (v.y == 0.0f) ? 0u : TypePun<U32>(v.y);
+		const U32 bz = (v.z == 0.0f) ? 0u : TypePun<U32>(v.z);
+		return Hashing::Spatial3D(static_cast<I32>(bx), static_cast<I32>(by), static_cast<I32>(bz));
+	}
+};
 
-	template <>
-	struct Hasher<Vector4>
+template <>
+struct Hashing::Hasher<Vector4>
+{
+	NH_NODISCARD constexpr U64 operator()(const Vector4& v) const noexcept
 	{
-		NH_NODISCARD constexpr U64 operator()(const Vector4& v) const noexcept
-		{
-			const U32 bx = (v.x == 0.0f) ? 0u : TypePun<U32>(v.x);
-			const U32 by = (v.y == 0.0f) ? 0u : TypePun<U32>(v.y);
-			const U32 bz = (v.z == 0.0f) ? 0u : TypePun<U32>(v.z);
-			const U32 bw = (v.w == 0.0f) ? 0u : TypePun<U32>(v.w);
-			return Combine(Spatial3D(static_cast<I32>(bx), static_cast<I32>(by), static_cast<I32>(bz)), static_cast<U64>(bw));
-		}
-	};
-}
+		const U32 bx = (v.x == 0.0f) ? 0u : TypePun<U32>(v.x);
+		const U32 by = (v.y == 0.0f) ? 0u : TypePun<U32>(v.y);
+		const U32 bz = (v.z == 0.0f) ? 0u : TypePun<U32>(v.z);
+		const U32 bw = (v.w == 0.0f) ? 0u : TypePun<U32>(v.w);
+		return Hashing::Combine(Hashing::Spatial3D(static_cast<I32>(bx), static_cast<I32>(by), static_cast<I32>(bz)), static_cast<U64>(bw));
+	}
+};

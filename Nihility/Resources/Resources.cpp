@@ -26,56 +26,53 @@
 #include <cmath>
 #include <memory>
 
-namespace
+struct ImportJobContext
 {
-	struct ImportJobContext
-	{
-		String targetVirtualPath;
-		AssetImportOptions options;
-	};
+	String targetVirtualPath;
+	AssetImportOptions options;
+};
 
-	String SanitizeSubFolder(StringView subFolder)
+static String SanitizeSubFolder(StringView subFolder)
+{
+	if (subFolder.Empty()) { return {}; }
+	String s = Path(subFolder).Normalize().GenericString();
+	while (!s.Empty() && s.Front() == '/') { s.Erase(0, 1); }
+	while (!s.Empty() && s.Back() == '/') { s.Pop(); }
+	if (s == "." || s.Contains("..")) { return {}; }
+	return s;
+}
+
+static String BuildTargetVirtualPath(StringView rootDir, StringView subFolder, StringView stem, StringView cookedExt)
+{
+	String cleanSub = SanitizeSubFolder(subFolder);
+	if (cleanSub.Empty())
 	{
-		if (subFolder.Empty()) { return {}; }
-		String s = Path(subFolder).Normalize().GenericString();
-		while (!s.Empty() && s.Front() == '/') { s.Erase(0, 1); }
-		while (!s.Empty() && s.Back() == '/') { s.Pop(); }
-		if (s == "." || s.Contains("..")) { return {}; }
-		return s;
+		return String(FORMAT, "assets://", rootDir, "/", stem, cookedExt);
+	}
+	return String(FORMAT, "assets://", rootDir, "/", cleanSub, "/", stem, cookedExt);
+}
+
+static bool CopyCookedAssetToProject(const Path& sourcePath, StringView targetVirtualPath)
+{
+	Path dest = FileIO::ResolvePath(targetVirtualPath);
+	if (dest.Empty()) { return false; }
+
+	if (dest.HasParentPath())
+	{
+		FileSystem::CreateDirectories(dest.ParentPath());
 	}
 
-	String BuildTargetVirtualPath(StringView rootDir, StringView subFolder, StringView stem, StringView cookedExt)
+	if (!FileSystem::Equivalent(sourcePath, dest))
 	{
-		String cleanSub = SanitizeSubFolder(subFolder);
-		if (cleanSub.Empty())
+		if (!FileSystem::Copy(sourcePath, dest, true))
 		{
-			return String(FORMAT, "assets://", rootDir, "/", stem, cookedExt);
+			Logger::Error("Resources::ImportAsset: failed to copy '", sourcePath, "' -> '", dest, "'");
+			return false;
 		}
-		return String(FORMAT, "assets://", rootDir, "/", cleanSub, "/", stem, cookedExt);
 	}
 
-	bool CopyCookedAssetToProject(const Path& sourcePath, StringView targetVirtualPath)
-	{
-		Path dest = FileIO::ResolvePath(targetVirtualPath);
-		if (dest.Empty()) { return false; }
-
-		if (dest.HasParentPath())
-		{
-			FileSystem::CreateDirectories(dest.ParentPath());
-		}
-
-		if (!FileSystem::Equivalent(sourcePath, dest))
-		{
-			if (!FileSystem::Copy(sourcePath, dest, true))
-			{
-				Logger::Error("Resources::ImportAsset: failed to copy '", sourcePath, "' -> '", dest, "'");
-				return false;
-			}
-		}
-
-		AssetRegistry::RegisterFile(targetVirtualPath);
-		return true;
-	}
+	AssetRegistry::RegisterFile(targetVirtualPath);
+	return true;
 }
 
 std::shared_ptr<Texture> Resources::defaultWhiteTexture = nullptr;

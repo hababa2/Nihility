@@ -12,20 +12,17 @@
 #include <limits.h>
 #endif
 
-namespace
-{
 #ifdef NH_PLATFORM_WINDOWS
-	inline U64 FileTimeToU64(const FILETIME& ft) noexcept
-	{
-		return (static_cast<U64>(ft.dwHighDateTime) << 32) | static_cast<U64>(ft.dwLowDateTime);
-	}
-
-	inline U64 FileSizeToU64(DWORD high, DWORD low) noexcept
-	{
-		return (static_cast<U64>(high) << 32) | static_cast<U64>(low);
-	}
-#endif
+static inline U64 FileTimeToU64(const FILETIME& ft) noexcept
+{
+	return (static_cast<U64>(ft.dwHighDateTime) << 32) | static_cast<U64>(ft.dwLowDateTime);
 }
+
+static inline U64 FileSizeToU64(DWORD high, DWORD low) noexcept
+{
+	return (static_cast<U64>(high) << 32) | static_cast<U64>(low);
+}
+#endif
 
 bool FileSystem::Exists(const Path& path)
 {

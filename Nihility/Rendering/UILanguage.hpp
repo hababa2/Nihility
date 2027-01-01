@@ -16,6 +16,7 @@ enum class UINodeKind : U8
 	Input,
 	Checkbox,
 	Slider,
+	ColorPicker,
 	Scroll,
 	Window,
 	Section,
@@ -57,6 +58,7 @@ namespace UINodeFlags
 	inline constexpr U32 HasTabColors    = 1u << 27;
 	inline constexpr U32 HasAccentColor  = 1u << 28;
 	inline constexpr U32 HasMinMaxSize   = 1u << 29;
+	inline constexpr U32 HideAlpha       = 1u << 30;
 }
 
 struct NH_API CompiledUINode
@@ -228,6 +230,13 @@ public:
 	// Instantiate a live UI tree from a .nhui / .nhuib file
 	static UIDocument Load(StringView virtualPath, Entity parent = {}, bool noSerialization = true);
 	static UIDocument LoadFromSource(StringView source, Entity parent = {}, bool noSerialization = true, String* outError = nullptr);
+
+	// Scene-attached UILayoutComponent synchronization
+	static void SyncLayoutComponents();
+	static void ClearLayoutComponents();
+	static UIDocument* GetComponentDocument(U32 entityId);
+	static void SetShowLayoutsInEditor(bool show);
+	static bool ShowLayoutsInEditor();
 
 	// Hot reload & disk cache management
 	static U32 PollHotReload(F64 pollIntervalSeconds = 0.25);

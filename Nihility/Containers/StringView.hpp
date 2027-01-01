@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Defines.hpp"
-#include "Containers/Hash.hpp"
+#include "Math/Hashing.hpp"
 
 #include <compare>
 #include <cstring>

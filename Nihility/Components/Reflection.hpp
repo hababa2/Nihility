@@ -6,7 +6,7 @@
 #include "Core/DataWriter.hpp"
 #include "Core/DataReader.hpp"
 #include "Containers/SparseSet.hpp"
-#include "Resources/AssetHash.hpp"
+#include "Resources/AssetRegistry.hpp"
 
 
 enum class FieldType : U8
@@ -25,8 +25,44 @@ enum class FieldType : U8
 	AssetAudio,
 	AssetPrefab,
 	AssetAnimation,
+	AssetUILayout,
 	Enum
 };
+
+struct FieldTypeTraits
+{
+	const char* name = "Unknown";
+	AssetType assetType = AssetType::Unknown;
+	U8 componentCount = 1;
+	bool isAsset = false;
+	bool isInteger = false;
+	bool isColor = false;
+	bool triggersInspectorRebuild = false;
+};
+
+constexpr FieldTypeTraits GetFieldTypeTraits(FieldType type) noexcept
+{
+	switch (type)
+	{
+	case FieldType::Bool:           return { "Bool",           AssetType::Unknown,   1, false, false, false, false };
+	case FieldType::I32:            return { "I32",            AssetType::Unknown,   1, false, true,  false, false };
+	case FieldType::U32:            return { "U32",            AssetType::Unknown,   1, false, true,  false, false };
+	case FieldType::F32:            return { "F32",            AssetType::Unknown,   1, false, false, false, false };
+	case FieldType::Vec2:           return { "Vec2",           AssetType::Unknown,   2, false, false, false, false };
+	case FieldType::Vec3:           return { "Vec3",           AssetType::Unknown,   3, false, false, false, false };
+	case FieldType::Vec4:           return { "Vec4",           AssetType::Unknown,   4, false, false, false, false };
+	case FieldType::Color3:         return { "Color3",         AssetType::Unknown,   3, false, false, true,  false };
+	case FieldType::Color4:         return { "Color4",         AssetType::Unknown,   4, false, false, true,  false };
+	case FieldType::String:         return { "String",         AssetType::Unknown,   1, false, false, false, false };
+	case FieldType::AssetTexture:   return { "AssetTexture",   AssetType::Texture,   1, true,  false, false, true  };
+	case FieldType::AssetAudio:     return { "AssetAudio",     AssetType::Audio,     1, true,  false, false, true  };
+	case FieldType::AssetPrefab:    return { "AssetPrefab",    AssetType::Prefab,    1, true,  false, false, true  };
+	case FieldType::AssetAnimation: return { "AssetAnimation", AssetType::Animation, 1, true,  false, false, true  };
+	case FieldType::AssetUILayout:  return { "AssetUILayout",  AssetType::UILayout,  1, true,  false, false, true  };
+	case FieldType::Enum:           return { "Enum",           AssetType::Unknown,   1, false, false, false, true  };
+	default:                        return {};
+	}
+}
 
 struct NH_API FieldDesc
 {

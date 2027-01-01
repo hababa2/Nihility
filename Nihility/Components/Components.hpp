@@ -779,3 +779,15 @@ struct NH_API ScenePortal
 		}
 	}
 };
+
+struct NH_API UILayoutComponent
+{
+	AssetId layoutId = InvalidAssetId;
+	String layoutPath;
+	bool visible = true;
+	bool loadInEditor = true;
+	I32 zOrderOffset = 0;
+
+	void Serialize(DataWriter& writer) const;
+	void Deserialize(DataReader& reader);
+};

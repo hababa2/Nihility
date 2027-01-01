@@ -11,75 +11,72 @@
 #include <algorithm>
 #include <cstring>
 
-namespace
+static constexpr U32 SaveFileMagic = 0x5641534Eu; // "NSAV"
+static constexpr U32 SaveFormatVersion = 1u;
+
+enum SaveFlags : U32
 {
-	constexpr U32 SaveFileMagic = 0x5641534Eu; // "NSAV"
-	constexpr U32 SaveFormatVersion = 1u;
+	SaveFlag_None             = 0,
+	SaveFlag_HasWorldSnapshot = 1u << 0,
+	SaveFlag_HasCustomData    = 1u << 1,
+	SaveFlag_HasSections      = 1u << 2
+};
 
-	enum SaveFlags : U32
+static bool IsValidSlotName(StringView name)
+{
+	if (name.Empty() || name.Size() > 64) { return false; }
+	for (U64 i = 0; i < name.Size(); ++i)
 	{
-		SaveFlag_None             = 0,
-		SaveFlag_HasWorldSnapshot = 1u << 0,
-		SaveFlag_HasCustomData    = 1u << 1,
-		SaveFlag_HasSections      = 1u << 2
-	};
-
-	bool IsValidSlotName(StringView name)
-	{
-		if (name.Empty() || name.Size() > 64) { return false; }
-		for (U64 i = 0; i < name.Size(); ++i)
-		{
-			const C c = name[i];
-			const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-				(c >= '0' && c <= '9') || c == '_' || c == '-' || c == ' ';
-			if (!ok) { return false; }
-		}
-		return true;
+		const C c = name[i];
+		const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '_' || c == '-' || c == ' ';
+		if (!ok) { return false; }
 	}
+	return true;
+}
 
-	template<typename T>
-	void WritePodToEntry(Vector<U8>& raw, const T& val)
+template<typename T>
+static void WritePodToEntry(Vector<U8>& raw, const T& val)
+{
+	raw.Resize(sizeof(T));
+	std::memcpy(raw.Data(), &val, sizeof(T));
+}
+
+template<typename T>
+static bool ReadPodFromEntry(const Vector<U8>& raw, T& outVal)
+{
+	if (raw.Size() != sizeof(T)) { return false; }
+	std::memcpy(&outVal, raw.Data(), sizeof(T));
+	return true;
+}
+
+static bool SafeReadBytes(DataReader& reader, void* dst, U64 count)
+{
+	if (reader.Position() + count > static_cast<U64>(reader.Size())) { return false; }
+	return reader.Read(dst, count) == count;
+}
+
+static bool SafeReadString(DataReader& reader, String& outStr)
+{
+	U32 len = 0;
+	if (!SafeReadBytes(reader, &len, sizeof(len))) { return false; }
+	if (len > 16u * 1024u * 1024u) { return false; }
+	if (reader.Position() + len > static_cast<U64>(reader.Size())) { return false; }
+	outStr.Resize(len);
+	if (len > 0)
 	{
-		raw.Resize(sizeof(T));
-		std::memcpy(raw.Data(), &val, sizeof(T));
+		reader.Read(outStr.Data(), len);
 	}
+	return true;
+}
 
-	template<typename T>
-	bool ReadPodFromEntry(const Vector<U8>& raw, T& outVal)
+static void WriteLenString(DataWriter& writer, StringView sv)
+{
+	const U32 len = static_cast<U32>(sv.Size());
+	writer.Write(len);
+	if (len > 0)
 	{
-		if (raw.Size() != sizeof(T)) { return false; }
-		std::memcpy(&outVal, raw.Data(), sizeof(T));
-		return true;
-	}
-
-	bool SafeReadBytes(DataReader& reader, void* dst, U64 count)
-	{
-		if (reader.Position() + count > static_cast<U64>(reader.Size())) { return false; }
-		return reader.Read(dst, count) == count;
-	}
-
-	bool SafeReadString(DataReader& reader, String& outStr)
-	{
-		U32 len = 0;
-		if (!SafeReadBytes(reader, &len, sizeof(len))) { return false; }
-		if (len > 16u * 1024u * 1024u) { return false; }
-		if (reader.Position() + len > static_cast<U64>(reader.Size())) { return false; }
-		outStr.Resize(len);
-		if (len > 0)
-		{
-			reader.Read(outStr.Data(), len);
-		}
-		return true;
-	}
-
-	void WriteLenString(DataWriter& writer, StringView sv)
-	{
-		const U32 len = static_cast<U32>(sv.Size());
-		writer.Write(len);
-		if (len > 0)
-		{
-			writer.Write(sv.Data(), len);
-		}
+		writer.Write(sv.Data(), len);
 	}
 }
 

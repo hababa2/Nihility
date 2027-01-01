@@ -15,6 +15,10 @@ public:
 	static void SetDumpDirectory(StringView directoryPath);
 	static String GetDumpDirectory();
 
+	// Optionally register a log history provider (e.g. DevConsole) for crash reports.
+	using LogHistoryProvider = void(*)(Vector<String>& outLogs, U64 maxCount);
+	static void SetLogHistoryProvider(LogHistoryProvider provider);
+
 	// Write a live minidump (.dmp) + human-readable report (.txt) without terminating.
 	// Returns the path to the written .txt report (empty on failure).
 	static String WriteDiagnosticDump(StringView reason = "Manual diagnostic dump");

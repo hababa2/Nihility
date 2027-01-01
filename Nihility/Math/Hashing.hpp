@@ -25,8 +25,9 @@
 //   - Switch-Case Strings  : Hash, HashCI, Hash32, HashCI32, _Hash, _HashCI, _Hash32, _HashCI32
 // ============================================================================
 
-namespace Hashing
+class Hashing
 {
+public:
 	// ------------------------------------------------------------------------
 	// Digest Types
 	// ------------------------------------------------------------------------
@@ -117,252 +118,251 @@ namespace Hashing
 	// Low-Level Bit & Endianness Helpers
 	// ------------------------------------------------------------------------
 
-	namespace Detail
+private:
+	NH_NODISCARD static constexpr U32 ReadU32LE(const U8* p) noexcept
 	{
-		NH_NODISCARD constexpr U32 ReadU32LE(const U8* p) noexcept
+		if consteval
 		{
-			if consteval
-			{
-				return static_cast<U32>(p[0])
-					| (static_cast<U32>(p[1]) << 8)
-					| (static_cast<U32>(p[2]) << 16)
-					| (static_cast<U32>(p[3]) << 24);
-			}
-			else
-			{
+			return static_cast<U32>(p[0])
+				| (static_cast<U32>(p[1]) << 8)
+				| (static_cast<U32>(p[2]) << 16)
+				| (static_cast<U32>(p[3]) << 24);
+		}
+		else
+		{
 #ifdef NH_LITTLE_ENDIAN
-				U32 v = 0;
-				std::memcpy(&v, p, sizeof(U32));
-				return v;
+			U32 v = 0;
+			std::memcpy(&v, p, sizeof(U32));
+			return v;
 #else
-				return static_cast<U32>(p[0])
-					| (static_cast<U32>(p[1]) << 8)
-					| (static_cast<U32>(p[2]) << 16)
-					| (static_cast<U32>(p[3]) << 24);
+			return static_cast<U32>(p[0])
+				| (static_cast<U32>(p[1]) << 8)
+				| (static_cast<U32>(p[2]) << 16)
+				| (static_cast<U32>(p[3]) << 24);
 #endif
-			}
 		}
+	}
 
-		NH_NODISCARD constexpr U64 ReadU64LE(const U8* p) noexcept
+	NH_NODISCARD static constexpr U64 ReadU64LE(const U8* p) noexcept
+	{
+		if consteval
 		{
-			if consteval
-			{
-				return static_cast<U64>(p[0])
-					| (static_cast<U64>(p[1]) << 8)
-					| (static_cast<U64>(p[2]) << 16)
-					| (static_cast<U64>(p[3]) << 24)
-					| (static_cast<U64>(p[4]) << 32)
-					| (static_cast<U64>(p[5]) << 40)
-					| (static_cast<U64>(p[6]) << 48)
-					| (static_cast<U64>(p[7]) << 56);
-			}
-			else
-			{
+			return static_cast<U64>(p[0])
+				| (static_cast<U64>(p[1]) << 8)
+				| (static_cast<U64>(p[2]) << 16)
+				| (static_cast<U64>(p[3]) << 24)
+				| (static_cast<U64>(p[4]) << 32)
+				| (static_cast<U64>(p[5]) << 40)
+				| (static_cast<U64>(p[6]) << 48)
+				| (static_cast<U64>(p[7]) << 56);
+		}
+		else
+		{
 #ifdef NH_LITTLE_ENDIAN
-				U64 v = 0;
-				std::memcpy(&v, p, sizeof(U64));
-				return v;
+			U64 v = 0;
+			std::memcpy(&v, p, sizeof(U64));
+			return v;
 #else
-				return static_cast<U64>(p[0])
-					| (static_cast<U64>(p[1]) << 8)
-					| (static_cast<U64>(p[2]) << 16)
-					| (static_cast<U64>(p[3]) << 24)
-					| (static_cast<U64>(p[4]) << 32)
-					| (static_cast<U64>(p[5]) << 40)
-					| (static_cast<U64>(p[6]) << 48)
-					| (static_cast<U64>(p[7]) << 56);
+			return static_cast<U64>(p[0])
+				| (static_cast<U64>(p[1]) << 8)
+				| (static_cast<U64>(p[2]) << 16)
+				| (static_cast<U64>(p[3]) << 24)
+				| (static_cast<U64>(p[4]) << 32)
+				| (static_cast<U64>(p[5]) << 40)
+				| (static_cast<U64>(p[6]) << 48)
+				| (static_cast<U64>(p[7]) << 56);
 #endif
-			}
 		}
+	}
 
-		NH_NODISCARD constexpr U32 ReadU32BE(const U8* p) noexcept
+	NH_NODISCARD static constexpr U32 ReadU32BE(const U8* p) noexcept
+	{
+		return (static_cast<U32>(p[0]) << 24)
+			| (static_cast<U32>(p[1]) << 16)
+			| (static_cast<U32>(p[2]) << 8)
+			| static_cast<U32>(p[3]);
+	}
+
+	NH_NODISCARD static constexpr U64 ReadU24LE(const U8* p, U64 k) noexcept
+	{
+		return (static_cast<U64>(p[0]) << 16)
+			| (static_cast<U64>(p[k >> 1]) << 8)
+			| static_cast<U64>(p[k - 1]);
+	}
+
+	static constexpr void Mul128(U64 a, U64 b, U64& outLo, U64& outHi) noexcept
+	{
+		if consteval
 		{
-			return (static_cast<U32>(p[0]) << 24)
-				| (static_cast<U32>(p[1]) << 16)
-				| (static_cast<U32>(p[2]) << 8)
-				| static_cast<U32>(p[3]);
+			const U64 aLo = a & 0xFFFFFFFFULL;
+			const U64 aHi = a >> 32;
+			const U64 bLo = b & 0xFFFFFFFFULL;
+			const U64 bHi = b >> 32;
+
+			const U64 p0 = aLo * bLo;
+			const U64 p1 = aLo * bHi;
+			const U64 p2 = aHi * bLo;
+			const U64 p3 = aHi * bHi;
+
+			const U64 mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
+			outLo = (p0 & 0xFFFFFFFFULL) | (mid << 32);
+			outHi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
 		}
-
-		NH_NODISCARD constexpr U64 ReadU24LE(const U8* p, U64 k) noexcept
+		else
 		{
-			return (static_cast<U64>(p[0]) << 16)
-				| (static_cast<U64>(p[k >> 1]) << 8)
-				| static_cast<U64>(p[k - 1]);
-		}
-
-		constexpr void Mul128(U64 a, U64 b, U64& outLo, U64& outHi) noexcept
-		{
-			if consteval
-			{
-				const U64 aLo = a & 0xFFFFFFFFULL;
-				const U64 aHi = a >> 32;
-				const U64 bLo = b & 0xFFFFFFFFULL;
-				const U64 bHi = b >> 32;
-
-				const U64 p0 = aLo * bLo;
-				const U64 p1 = aLo * bHi;
-				const U64 p2 = aHi * bLo;
-				const U64 p3 = aHi * bHi;
-
-				const U64 mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
-				outLo = (p0 & 0xFFFFFFFFULL) | (mid << 32);
-				outHi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
-			}
-			else
-			{
 #if defined(_MSC_VER) && defined(_M_X64)
-				outLo = _umul128(a, b, &outHi);
+			outLo = _umul128(a, b, &outHi);
 #elif defined(__SIZEOF_INT128__)
-				const unsigned __int128 prod = static_cast<unsigned __int128>(a) * static_cast<unsigned __int128>(b);
-				outLo = static_cast<U64>(prod);
-				outHi = static_cast<U64>(prod >> 64);
+			const unsigned __int128 prod = static_cast<unsigned __int128>(a) * static_cast<unsigned __int128>(b);
+			outLo = static_cast<U64>(prod);
+			outHi = static_cast<U64>(prod >> 64);
 #else
-				const U64 aLo = a & 0xFFFFFFFFULL;
-				const U64 aHi = a >> 32;
-				const U64 bLo = b & 0xFFFFFFFFULL;
-				const U64 bHi = b >> 32;
+			const U64 aLo = a & 0xFFFFFFFFULL;
+			const U64 aHi = a >> 32;
+			const U64 bLo = b & 0xFFFFFFFFULL;
+			const U64 bHi = b >> 32;
 
-				const U64 p0 = aLo * bLo;
-				const U64 p1 = aLo * bHi;
-				const U64 p2 = aHi * bLo;
-				const U64 p3 = aHi * bHi;
+			const U64 p0 = aLo * bLo;
+			const U64 p1 = aLo * bHi;
+			const U64 p2 = aHi * bLo;
+			const U64 p3 = aHi * bHi;
 
-				const U64 mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
-				outLo = (p0 & 0xFFFFFFFFULL) | (mid << 32);
-				outHi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+			const U64 mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
+			outLo = (p0 & 0xFFFFFFFFULL) | (mid << 32);
+			outHi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
 #endif
-			}
 		}
+	}
 
-		template<Character Ch>
-		NH_NODISCARD constexpr Ch ToLowerAscii(Ch c) noexcept
+	template<Character Ch>
+	NH_NODISCARD static constexpr Ch ToLowerAscii(Ch c) noexcept
+	{
+		if (c >= static_cast<Ch>('A') && c <= static_cast<Ch>('Z'))
 		{
-			if (c >= static_cast<Ch>('A') && c <= static_cast<Ch>('Z'))
-			{
-				return static_cast<Ch>(c + (static_cast<Ch>('a') - static_cast<Ch>('A')));
-			}
-			return c;
+			return static_cast<Ch>(c + (static_cast<Ch>('a') - static_cast<Ch>('A')));
 		}
+		return c;
+	}
 
-		template<U32 ReflectedPoly>
-		struct CRCTable
+	template<U32 ReflectedPoly>
+	struct CRCTable
+	{
+		U32 entries[256]{};
+
+		consteval CRCTable() noexcept
 		{
-			U32 entries[256]{};
-
-			consteval CRCTable() noexcept
+			for (U32 i = 0; i < 256; ++i)
 			{
-				for (U32 i = 0; i < 256; ++i)
+				U32 crc = i;
+				for (U32 bit = 0; bit < 8; ++bit)
 				{
-					U32 crc = i;
-					for (U32 bit = 0; bit < 8; ++bit)
-					{
-						crc = (crc & 1u) ? ((crc >> 1) ^ ReflectedPoly) : (crc >> 1);
-					}
-					entries[i] = crc;
+					crc = (crc & 1u) ? ((crc >> 1) ^ ReflectedPoly) : (crc >> 1);
 				}
+				entries[i] = crc;
 			}
-		};
-
-		inline constexpr CRCTable<0xEDB88320u> kCRC32Table{};
-		inline constexpr CRCTable<0x82F63B78u> kCRC32CTable{};
-
-		inline constexpr U64 kWySecret0 = 0x2D358DCCAA6C78A5ULL;
-		inline constexpr U64 kWySecret1 = 0x8BB84B93962EACC9ULL;
-		inline constexpr U64 kWySecret2 = 0x4B33A62ED433D4A3ULL;
-		inline constexpr U64 kWySecret3 = 0x4D5A2DA51DE1AA47ULL;
-
-		inline constexpr U64 kXXPrime1 = 0x9E3779B185EBCA87ULL;
-		inline constexpr U64 kXXPrime2 = 0xC2B2AE3D27D4EB4FULL;
-		inline constexpr U64 kXXPrime3 = 0x165667B19E3779F9ULL;
-		inline constexpr U64 kXXPrime4 = 0x85EBCA77C2B2AE63ULL;
-		inline constexpr U64 kXXPrime5 = 0x27D4EB2F165667C5ULL;
-
-		NH_NODISCARD constexpr U64 XXRound(U64 acc, U64 input) noexcept
-		{
-			acc += input * kXXPrime2;
-			acc = std::rotl(acc, 31);
-			acc *= kXXPrime1;
-			return acc;
 		}
+	};
 
-		NH_NODISCARD constexpr U64 XXMergeRound(U64 acc, U64 val) noexcept
-		{
-			val = XXRound(0, val);
-			acc ^= val;
-			acc = acc * kXXPrime1 + kXXPrime4;
-			return acc;
-		}
+	static constexpr CRCTable<0xEDB88320u> kCRC32Table{};
+	static constexpr CRCTable<0x82F63B78u> kCRC32CTable{};
 
-		NH_NODISCARD constexpr U64 XXAvalanche(U64 h) noexcept
-		{
-			h ^= h >> 33;
-			h *= kXXPrime2;
-			h ^= h >> 29;
-			h *= kXXPrime3;
-			h ^= h >> 32;
-			return h;
-		}
+	static constexpr U64 kWySecret0 = 0x2D358DCCAA6C78A5ULL;
+	static constexpr U64 kWySecret1 = 0x8BB84B93962EACC9ULL;
+	static constexpr U64 kWySecret2 = 0x4B33A62ED433D4A3ULL;
+	static constexpr U64 kWySecret3 = 0x4D5A2DA51DE1AA47ULL;
 
-		NH_NODISCARD constexpr U32 MurmurFMix32(U32 h) noexcept
-		{
-			h ^= h >> 16;
-			h *= 0x85EBCA6Bu;
-			h ^= h >> 13;
-			h *= 0xC2B2AE35u;
-			h ^= h >> 16;
-			return h;
-		}
+	static constexpr U64 kXXPrime1 = 0x9E3779B185EBCA87ULL;
+	static constexpr U64 kXXPrime2 = 0xC2B2AE3D27D4EB4FULL;
+	static constexpr U64 kXXPrime3 = 0x165667B19E3779F9ULL;
+	static constexpr U64 kXXPrime4 = 0x85EBCA77C2B2AE63ULL;
+	static constexpr U64 kXXPrime5 = 0x27D4EB2F165667C5ULL;
 
-		NH_NODISCARD constexpr U64 MurmurFMix64(U64 k) noexcept
-		{
-			k ^= k >> 33;
-			k *= 0xFF51AFD7ED558CCDULL;
-			k ^= k >> 33;
-			k *= 0xC4CEB9FE1A85EC53ULL;
-			k ^= k >> 33;
-			return k;
-		}
+	NH_NODISCARD static constexpr U64 XXRound(U64 acc, U64 input) noexcept
+	{
+		acc += input * kXXPrime2;
+		acc = std::rotl(acc, 31);
+		acc *= kXXPrime1;
+		return acc;
+	}
 
-		inline constexpr U32 kSHA256K[64] = {
-			0x428A2F98u, 0x71374491u, 0xB5C0FBCFu, 0xE9B5DBA5u, 0x3956C25Bu, 0x59F111F1u, 0x923F82A4u, 0xAB1C5ED5u,
-			0xD807AA98u, 0x12835B01u, 0x243185BEu, 0x550C7DC3u, 0x72BE5D74u, 0x80DEB1FEu, 0x9BDC06A7u, 0xC19BF174u,
-			0xE49B69C1u, 0xEFBE4786u, 0x0FC19DC6u, 0x240CA1CCu, 0x2DE92C6Fu, 0x4A7484AAu, 0x5CB0A9DCu, 0x76F988DAu,
-			0x983E5152u, 0xA831C66Du, 0xB00327C8u, 0xBF597FC7u, 0xC6E00BF3u, 0xD5A79147u, 0x06CA6351u, 0x14292967u,
-			0x27B70A85u, 0x2E1B2138u, 0x4D2C6DFCu, 0x53380D13u, 0x650A7354u, 0x766A0ABBu, 0x81C2C92Eu, 0x92722C85u,
-			0xA2BFE8A1u, 0xA81A664Bu, 0xC24B8B70u, 0xC76C51A3u, 0xD192E819u, 0xD6990624u, 0xF40E3585u, 0x106AA070u,
-			0x19A4C116u, 0x1E376C08u, 0x2748774Cu, 0x34B0BCB5u, 0x391C0CB3u, 0x4ED8AA4Au, 0x5B9CCA4Fu, 0x682E6FF3u,
-			0x748F82EEu, 0x78A5636Fu, 0x84C87814u, 0x8CC70208u, 0x90BEFFFAu, 0xA4506CEBu, 0xBEF9A3F7u, 0xC67178F2u
-		};
+	NH_NODISCARD static constexpr U64 XXMergeRound(U64 acc, U64 val) noexcept
+	{
+		val = XXRound(0, val);
+		acc ^= val;
+		acc = acc * kXXPrime1 + kXXPrime4;
+		return acc;
+	}
 
-		NH_NODISCARD constexpr U64 SpreadBits2D(U32 v) noexcept
-		{
-			U64 x = static_cast<U64>(v);
-			x = (x | (x << 16)) & 0x0000FFFF0000FFFFULL;
-			x = (x | (x << 8))  & 0x00FF00FF00FF00FFULL;
-			x = (x | (x << 4))  & 0x0F0F0F0F0F0F0F0FULL;
-			x = (x | (x << 2))  & 0x3333333333333333ULL;
-			x = (x | (x << 1))  & 0x5555555555555555ULL;
-			return x;
-		}
+	NH_NODISCARD static constexpr U64 XXAvalanche(U64 h) noexcept
+	{
+		h ^= h >> 33;
+		h *= kXXPrime2;
+		h ^= h >> 29;
+		h *= kXXPrime3;
+		h ^= h >> 32;
+		return h;
+	}
 
-		NH_NODISCARD constexpr U32 CompactBits2D(U64 x) noexcept
-		{
-			x &= 0x5555555555555555ULL;
-			x = (x | (x >> 1))  & 0x3333333333333333ULL;
-			x = (x | (x >> 2))  & 0x0F0F0F0F0F0F0F0FULL;
-			x = (x | (x >> 4))  & 0x00FF00FF00FF00FFULL;
-			x = (x | (x >> 8))  & 0x0000FFFF0000FFFFULL;
-			x = (x | (x >> 16)) & 0x00000000FFFFFFFFULL;
-			return static_cast<U32>(x);
-		}
-	} // namespace Detail
+	NH_NODISCARD static constexpr U32 MurmurFMix32(U32 h) noexcept
+	{
+		h ^= h >> 16;
+		h *= 0x85EBCA6Bu;
+		h ^= h >> 13;
+		h *= 0xC2B2AE35u;
+		h ^= h >> 16;
+		return h;
+	}
+
+	NH_NODISCARD static constexpr U64 MurmurFMix64(U64 k) noexcept
+	{
+		k ^= k >> 33;
+		k *= 0xFF51AFD7ED558CCDULL;
+		k ^= k >> 33;
+		k *= 0xC4CEB9FE1A85EC53ULL;
+		k ^= k >> 33;
+		return k;
+	}
+
+	static constexpr U32 kSHA256K[64] = {
+		0x428A2F98u, 0x71374491u, 0xB5C0FBCFu, 0xE9B5DBA5u, 0x3956C25Bu, 0x59F111F1u, 0x923F82A4u, 0xAB1C5ED5u,
+		0xD807AA98u, 0x12835B01u, 0x243185BEu, 0x550C7DC3u, 0x72BE5D74u, 0x80DEB1FEu, 0x9BDC06A7u, 0xC19BF174u,
+		0xE49B69C1u, 0xEFBE4786u, 0x0FC19DC6u, 0x240CA1CCu, 0x2DE92C6Fu, 0x4A7484AAu, 0x5CB0A9DCu, 0x76F988DAu,
+		0x983E5152u, 0xA831C66Du, 0xB00327C8u, 0xBF597FC7u, 0xC6E00BF3u, 0xD5A79147u, 0x06CA6351u, 0x14292967u,
+		0x27B70A85u, 0x2E1B2138u, 0x4D2C6DFCu, 0x53380D13u, 0x650A7354u, 0x766A0ABBu, 0x81C2C92Eu, 0x92722C85u,
+		0xA2BFE8A1u, 0xA81A664Bu, 0xC24B8B70u, 0xC76C51A3u, 0xD192E819u, 0xD6990624u, 0xF40E3585u, 0x106AA070u,
+		0x19A4C116u, 0x1E376C08u, 0x2748774Cu, 0x34B0BCB5u, 0x391C0CB3u, 0x4ED8AA4Au, 0x5B9CCA4Fu, 0x682E6FF3u,
+		0x748F82EEu, 0x78A5636Fu, 0x84C87814u, 0x8CC70208u, 0x90BEFFFAu, 0xA4506CEBu, 0xBEF9A3F7u, 0xC67178F2u
+	};
+
+	NH_NODISCARD static constexpr U64 SpreadBits2D(U32 v) noexcept
+	{
+		U64 x = static_cast<U64>(v);
+		x = (x | (x << 16)) & 0x0000FFFF0000FFFFULL;
+		x = (x | (x << 8))  & 0x00FF00FF00FF00FFULL;
+		x = (x | (x << 4))  & 0x0F0F0F0F0F0F0F0FULL;
+		x = (x | (x << 2))  & 0x3333333333333333ULL;
+		x = (x | (x << 1))  & 0x5555555555555555ULL;
+		return x;
+	}
+
+	NH_NODISCARD static constexpr U32 CompactBits2D(U64 x) noexcept
+	{
+		x &= 0x5555555555555555ULL;
+		x = (x | (x >> 1))  & 0x3333333333333333ULL;
+		x = (x | (x >> 2))  & 0x0F0F0F0F0F0F0F0FULL;
+		x = (x | (x >> 4))  & 0x00FF00FF00FF00FFULL;
+		x = (x | (x >> 8))  & 0x0000FFFF0000FFFFULL;
+		x = (x | (x >> 16)) & 0x00000000FFFFFFFFULL;
+		return static_cast<U32>(x);
+	}
+public:
 
 	// ------------------------------------------------------------------------
 	// 1. Integer & Bit Mixers (Entity IDs, pointers, enums, hash combining)
 	// ------------------------------------------------------------------------
 
 	// Low-bias bijective 32-bit integer mixer (triple32 / Prospector).
-	NH_NODISCARD constexpr U32 Mix32(U32 x) noexcept
+	NH_NODISCARD static constexpr U32 Mix32(U32 x) noexcept
 	{
 		x ^= x >> 17;
 		x *= 0xED5AD4BBu;
@@ -375,7 +375,7 @@ namespace Hashing
 	}
 
 	// SplitMix64 bijective 64-bit integer finalizer.
-	NH_NODISCARD constexpr U64 SplitMix64(U64 value) noexcept
+	NH_NODISCARD static constexpr U64 SplitMix64(U64 value) noexcept
 	{
 		value ^= value >> 30;
 		value *= 0xBF58476D1CE4E5B9ULL;
@@ -385,34 +385,34 @@ namespace Hashing
 		return value;
 	}
 
-	NH_NODISCARD constexpr U64 Mix64(U64 value) noexcept
+	NH_NODISCARD static constexpr U64 Mix64(U64 value) noexcept
 	{
 		return SplitMix64(value);
 	}
 
 	// 128-bit folded multiply mixer (core building block of WyHash).
-	NH_NODISCARD constexpr U64 WyMix(U64 a, U64 b) noexcept
+	NH_NODISCARD static constexpr U64 WyMix(U64 a, U64 b) noexcept
 	{
 		U64 lo = 0;
 		U64 hi = 0;
-		Detail::Mul128(a, b, lo, hi);
+		Hashing::Mul128(a, b, lo, hi);
 		return lo ^ hi;
 	}
 
 	// Fast golden-ratio multiplicative hash for power-of-two table sizing (2^(64 - shift) buckets).
-	NH_NODISCARD constexpr U64 FibonacciHash(U64 value, U32 shift) noexcept
+	NH_NODISCARD static constexpr U64 FibonacciHash(U64 value, U32 shift) noexcept
 	{
 		return ((value ^ (value >> shift)) * 11400714819323198485ULL) >> shift;
 	}
 
 	// Order-dependent hash combiner (golden ratio + SplitMix64).
-	NH_NODISCARD constexpr U64 Combine(U64 seed, U64 value) noexcept
+	NH_NODISCARD static constexpr U64 Combine(U64 seed, U64 value) noexcept
 	{
 		return seed ^ (SplitMix64(value) + 0x9E3779B97F4A7C15ULL + (seed << 6) + (seed >> 2));
 	}
 
 	template<typename... Rest>
-	NH_NODISCARD constexpr U64 CombineAll(U64 first, U64 second, Rest... rest) noexcept
+	NH_NODISCARD static constexpr U64 CombineAll(U64 first, U64 second, Rest... rest) noexcept
 	{
 		U64 acc = Combine(first, second);
 		if constexpr (sizeof...(rest) > 0)
@@ -429,13 +429,13 @@ namespace Hashing
 	// 2. Spatial & Coordinate Hashing (Tilemap chunks, broadphase grids, Morton)
 	// ------------------------------------------------------------------------
 
-	NH_NODISCARD constexpr U64 Spatial2D(I32 x, I32 y) noexcept
+	NH_NODISCARD static constexpr U64 Spatial2D(I32 x, I32 y) noexcept
 	{
 		const U64 packed = (static_cast<U64>(static_cast<U32>(x)) << 32) | static_cast<U64>(static_cast<U32>(y));
 		return SplitMix64(packed ^ 0x9E3779B97F4A7C15ULL);
 	}
 
-	NH_NODISCARD constexpr U64 Spatial3D(I32 x, I32 y, I32 z) noexcept
+	NH_NODISCARD static constexpr U64 Spatial3D(I32 x, I32 y, I32 z) noexcept
 	{
 		const U64 hx = static_cast<U64>(static_cast<U32>(x)) * 0x9E3779B185EBCA87ULL;
 		const U64 hy = static_cast<U64>(static_cast<U32>(y)) * 0xC2B2AE3D27D4EB4FULL;
@@ -444,28 +444,28 @@ namespace Hashing
 	}
 
 	// Interleaves bits of (x, y) into a 64-bit Z-order (Morton) curve code.
-	NH_NODISCARD constexpr U64 MortonEncode2D(U32 x, U32 y) noexcept
+	NH_NODISCARD static constexpr U64 MortonEncode2D(U32 x, U32 y) noexcept
 	{
-		return Detail::SpreadBits2D(x) | (Detail::SpreadBits2D(y) << 1);
+		return Hashing::SpreadBits2D(x) | (Hashing::SpreadBits2D(y) << 1);
 	}
 
 	// Decodes a 64-bit Z-order (Morton) curve code back into (x, y).
-	constexpr void MortonDecode2D(U64 code, U32& outX, U32& outY) noexcept
+	static constexpr void MortonDecode2D(U64 code, U32& outX, U32& outY) noexcept
 	{
-		outX = Detail::CompactBits2D(code);
-		outY = Detail::CompactBits2D(code >> 1);
+		outX = Hashing::CompactBits2D(code);
+		outY = Hashing::CompactBits2D(code >> 1);
 	}
 
 	// ------------------------------------------------------------------------
 	// 3. FNV-1a (Compile-time string switches, type hashes, AssetIds)
 	// ------------------------------------------------------------------------
 
-	inline constexpr U32 FNV32OffsetBasis = 0x811C9DC5u;
-	inline constexpr U32 FNV32Prime       = 0x01000193u;
-	inline constexpr U64 FNV64OffsetBasis = 0xCBF29CE484222325ULL;
-	inline constexpr U64 FNV64Prime       = 0x00000100000001B3ULL;
+	static constexpr U32 FNV32OffsetBasis = 0x811C9DC5u;
+	static constexpr U32 FNV32Prime       = 0x01000193u;
+	static constexpr U64 FNV64OffsetBasis = 0xCBF29CE484222325ULL;
+	static constexpr U64 FNV64Prime       = 0x00000100000001B3ULL;
 
-	NH_NODISCARD constexpr U32 FNV1a32(const U8* data, U64 length, U32 seed = FNV32OffsetBasis) noexcept
+	NH_NODISCARD static constexpr U32 FNV1a32(const U8* data, U64 length, U32 seed = FNV32OffsetBasis) noexcept
 	{
 		U32 h = seed;
 		for (U64 i = 0; i < length; ++i)
@@ -476,13 +476,13 @@ namespace Hashing
 		return h;
 	}
 
-	NH_NODISCARD inline U32 FNV1a32(const void* data, U64 length, U32 seed = FNV32OffsetBasis) noexcept
+	NH_NODISCARD static inline U32 FNV1a32(const void* data, U64 length, U32 seed = FNV32OffsetBasis) noexcept
 	{
 		return FNV1a32(static_cast<const U8*>(data), length, seed);
 	}
 
 	template<Character Ch>
-	NH_NODISCARD constexpr U32 FNV1a32(const Ch* str, U64 length, U32 seed = FNV32OffsetBasis) noexcept
+	NH_NODISCARD static constexpr U32 FNV1a32(const Ch* str, U64 length, U32 seed = FNV32OffsetBasis) noexcept
 	{
 		U32 h = seed;
 		for (U64 i = 0; i < length; ++i)
@@ -506,12 +506,12 @@ namespace Hashing
 	}
 
 	template<Character Ch>
-	NH_NODISCARD constexpr U32 FNV1a32CI(const Ch* str, U64 length, U32 seed = FNV32OffsetBasis) noexcept
+	NH_NODISCARD static constexpr U32 FNV1a32CI(const Ch* str, U64 length, U32 seed = FNV32OffsetBasis) noexcept
 	{
 		U32 h = seed;
 		for (U64 i = 0; i < length; ++i)
 		{
-			const Ch c = Detail::ToLowerAscii(str[i]);
+			const Ch c = Hashing::ToLowerAscii(str[i]);
 			if constexpr (sizeof(Ch) == 1)
 			{
 				h ^= static_cast<U32>(static_cast<U8>(c));
@@ -531,7 +531,7 @@ namespace Hashing
 	}
 
 	template<Character Ch>
-	NH_NODISCARD constexpr U32 FNV1a32CStr(const Ch* str, U32 seed = FNV32OffsetBasis) noexcept
+	NH_NODISCARD static constexpr U32 FNV1a32CStr(const Ch* str, U32 seed = FNV32OffsetBasis) noexcept
 	{
 		if (!str) { return seed; }
 		U32 h = seed;
@@ -557,14 +557,14 @@ namespace Hashing
 	}
 
 	template<Character Ch>
-	NH_NODISCARD constexpr U32 FNV1a32CanonicalPath(const Ch* str, U64 length, U32 seed = FNV32OffsetBasis) noexcept
+	NH_NODISCARD static constexpr U32 FNV1a32CanonicalPath(const Ch* str, U64 length, U32 seed = FNV32OffsetBasis) noexcept
 	{
 		U32 h = seed;
 		for (U64 i = 0; i < length; ++i)
 		{
 			Ch ch = str[i];
 			if (ch == static_cast<Ch>('\\')) { ch = static_cast<Ch>('/'); }
-			else { ch = Detail::ToLowerAscii(ch); }
+			else { ch = Hashing::ToLowerAscii(ch); }
 
 			h ^= static_cast<U32>(static_cast<U8>(ch));
 			h *= FNV32Prime;
@@ -572,7 +572,7 @@ namespace Hashing
 		return h;
 	}
 
-	NH_NODISCARD constexpr U64 FNV1a64(const U8* data, U64 length, U64 seed = FNV64OffsetBasis) noexcept
+	NH_NODISCARD static constexpr U64 FNV1a64(const U8* data, U64 length, U64 seed = FNV64OffsetBasis) noexcept
 	{
 		U64 h = seed;
 		for (U64 i = 0; i < length; ++i)
@@ -583,13 +583,13 @@ namespace Hashing
 		return h;
 	}
 
-	NH_NODISCARD inline U64 FNV1a64(const void* data, U64 length, U64 seed = FNV64OffsetBasis) noexcept
+	NH_NODISCARD static inline U64 FNV1a64(const void* data, U64 length, U64 seed = FNV64OffsetBasis) noexcept
 	{
 		return FNV1a64(static_cast<const U8*>(data), length, seed);
 	}
 
 	template<Character Ch>
-	NH_NODISCARD constexpr U64 FNV1a64(const Ch* str, U64 length, U64 seed = FNV64OffsetBasis) noexcept
+	NH_NODISCARD static constexpr U64 FNV1a64(const Ch* str, U64 length, U64 seed = FNV64OffsetBasis) noexcept
 	{
 		U64 h = seed;
 		for (U64 i = 0; i < length; ++i)
@@ -613,12 +613,12 @@ namespace Hashing
 	}
 
 	template<Character Ch>
-	NH_NODISCARD constexpr U64 FNV1a64CI(const Ch* str, U64 length, U64 seed = FNV64OffsetBasis) noexcept
+	NH_NODISCARD static constexpr U64 FNV1a64CI(const Ch* str, U64 length, U64 seed = FNV64OffsetBasis) noexcept
 	{
 		U64 h = seed;
 		for (U64 i = 0; i < length; ++i)
 		{
-			const Ch c = Detail::ToLowerAscii(str[i]);
+			const Ch c = Hashing::ToLowerAscii(str[i]);
 			if constexpr (sizeof(Ch) == 1)
 			{
 				h ^= static_cast<U64>(static_cast<U8>(c));
@@ -638,7 +638,7 @@ namespace Hashing
 	}
 
 	template<Character Ch>
-	NH_NODISCARD constexpr U64 FNV1a64CStr(const Ch* str, U64 seed = FNV64OffsetBasis) noexcept
+	NH_NODISCARD static constexpr U64 FNV1a64CStr(const Ch* str, U64 seed = FNV64OffsetBasis) noexcept
 	{
 		if (!str) { return seed; }
 		U64 h = seed;
@@ -668,9 +668,9 @@ namespace Hashing
 	//    Passes SMHasher 100%, 48-byte unrolled loop, constexpr-capable.
 	// ------------------------------------------------------------------------
 
-	NH_NODISCARD constexpr U64 WyHash64(const U8* data, U64 len, U64 seed = 0) noexcept
+	NH_NODISCARD static constexpr U64 WyHash64(const U8* data, U64 len, U64 seed = 0) noexcept
 	{
-		seed ^= WyMix(seed ^ Detail::kWySecret0, Detail::kWySecret1);
+		seed ^= WyMix(seed ^ Hashing::kWySecret0, Hashing::kWySecret1);
 		U64 a = 0;
 		U64 b = 0;
 
@@ -678,12 +678,12 @@ namespace Hashing
 		{
 			if (len >= 4)
 			{
-				a = (static_cast<U64>(Detail::ReadU32LE(data)) << 32) | Detail::ReadU32LE(data + ((len >> 3) << 2));
-				b = (static_cast<U64>(Detail::ReadU32LE(data + len - 4)) << 32) | Detail::ReadU32LE(data + len - 4 - ((len >> 3) << 2));
+				a = (static_cast<U64>(Hashing::ReadU32LE(data)) << 32) | Hashing::ReadU32LE(data + ((len >> 3) << 2));
+				b = (static_cast<U64>(Hashing::ReadU32LE(data + len - 4)) << 32) | Hashing::ReadU32LE(data + len - 4 - ((len >> 3) << 2));
 			}
 			else if (len > 0)
 			{
-				a = Detail::ReadU24LE(data, len);
+				a = Hashing::ReadU24LE(data, len);
 				b = 0;
 			}
 		}
@@ -697,9 +697,9 @@ namespace Hashing
 				U64 see2 = seed;
 				do
 				{
-					seed = WyMix(Detail::ReadU64LE(p)      ^ Detail::kWySecret1, Detail::ReadU64LE(p + 8)  ^ seed);
-					see1 = WyMix(Detail::ReadU64LE(p + 16) ^ Detail::kWySecret2, Detail::ReadU64LE(p + 24) ^ see1);
-					see2 = WyMix(Detail::ReadU64LE(p + 32) ^ Detail::kWySecret3, Detail::ReadU64LE(p + 40) ^ see2);
+					seed = WyMix(Hashing::ReadU64LE(p)      ^ Hashing::kWySecret1, Hashing::ReadU64LE(p + 8)  ^ seed);
+					see1 = WyMix(Hashing::ReadU64LE(p + 16) ^ Hashing::kWySecret2, Hashing::ReadU64LE(p + 24) ^ see1);
+					see2 = WyMix(Hashing::ReadU64LE(p + 32) ^ Hashing::kWySecret3, Hashing::ReadU64LE(p + 40) ^ see2);
 					p += 48;
 					i -= 48;
 				} while (i > 48);
@@ -707,29 +707,29 @@ namespace Hashing
 			}
 			while (i > 16)
 			{
-				seed = WyMix(Detail::ReadU64LE(p) ^ Detail::kWySecret1, Detail::ReadU64LE(p + 8) ^ seed);
+				seed = WyMix(Hashing::ReadU64LE(p) ^ Hashing::kWySecret1, Hashing::ReadU64LE(p + 8) ^ seed);
 				i -= 16;
 				p += 16;
 			}
-			a = Detail::ReadU64LE(p + i - 16);
-			b = Detail::ReadU64LE(p + i - 8);
+			a = Hashing::ReadU64LE(p + i - 16);
+			b = Hashing::ReadU64LE(p + i - 8);
 		}
 
-		a ^= Detail::kWySecret1;
+		a ^= Hashing::kWySecret1;
 		b ^= seed;
 		U64 lo = 0;
 		U64 hi = 0;
-		Detail::Mul128(a, b, lo, hi);
-		return WyMix(lo ^ Detail::kWySecret0 ^ len, hi ^ Detail::kWySecret1);
+		Hashing::Mul128(a, b, lo, hi);
+		return WyMix(lo ^ Hashing::kWySecret0 ^ len, hi ^ Hashing::kWySecret1);
 	}
 
-	NH_NODISCARD inline U64 WyHash64(const void* data, U64 len, U64 seed = 0) noexcept
+	NH_NODISCARD static inline U64 WyHash64(const void* data, U64 len, U64 seed = 0) noexcept
 	{
 		return WyHash64(static_cast<const U8*>(data), len, seed);
 	}
 
 	template<Character Ch>
-	NH_NODISCARD constexpr U64 WyHash64Chars(const Ch* data, U64 count, U64 seed = 0) noexcept
+	NH_NODISCARD static constexpr U64 WyHash64Chars(const Ch* data, U64 count, U64 seed = 0) noexcept
 	{
 		if (!data || count == 0)
 		{
@@ -749,7 +749,7 @@ namespace Hashing
 				}
 			}
 			// Fallback for large consteval character buffers: stream via WyMix in 8-byte lanes
-			U64 h = seed ^ WyMix(seed ^ Detail::kWySecret0, Detail::kWySecret1);
+			U64 h = seed ^ WyMix(seed ^ Hashing::kWySecret0, Hashing::kWySecret1);
 			U64 lane = 0;
 			U32 shift = 0;
 			for (U64 i = 0; i < count; ++i)
@@ -761,7 +761,7 @@ namespace Hashing
 					shift += 8;
 					if (shift == 64)
 					{
-						h = WyMix(lane ^ Detail::kWySecret1, h ^ Detail::kWySecret2);
+						h = WyMix(lane ^ Hashing::kWySecret1, h ^ Hashing::kWySecret2);
 						lane = 0;
 						shift = 0;
 					}
@@ -769,9 +769,9 @@ namespace Hashing
 			}
 			if (shift > 0)
 			{
-				h = WyMix(lane ^ Detail::kWySecret1, h ^ Detail::kWySecret3);
+				h = WyMix(lane ^ Hashing::kWySecret1, h ^ Hashing::kWySecret3);
 			}
-			return WyMix(h ^ (count * sizeof(Ch)), Detail::kWySecret0);
+			return WyMix(h ^ (count * sizeof(Ch)), Hashing::kWySecret0);
 		}
 		else
 		{
@@ -784,7 +784,7 @@ namespace Hashing
 	//    Ideal for shader sources, UI layouts, asset content fingerprints.
 	// ------------------------------------------------------------------------
 
-	NH_NODISCARD constexpr U64 XXHash64(const U8* data, U64 len, U64 seed = 0) noexcept
+	NH_NODISCARD static constexpr U64 XXHash64(const U8* data, U64 len, U64 seed = 0) noexcept
 	{
 		U64 h64 = 0;
 		U64 idx = 0;
@@ -792,58 +792,58 @@ namespace Hashing
 		if (len >= 32)
 		{
 			const U64 limit = len - 32;
-			U64 v1 = seed + Detail::kXXPrime1 + Detail::kXXPrime2;
-			U64 v2 = seed + Detail::kXXPrime2;
+			U64 v1 = seed + Hashing::kXXPrime1 + Hashing::kXXPrime2;
+			U64 v2 = seed + Hashing::kXXPrime2;
 			U64 v3 = seed + 0;
-			U64 v4 = seed - Detail::kXXPrime1;
+			U64 v4 = seed - Hashing::kXXPrime1;
 
 			do
 			{
-				v1 = Detail::XXRound(v1, Detail::ReadU64LE(data + idx));      idx += 8;
-				v2 = Detail::XXRound(v2, Detail::ReadU64LE(data + idx));      idx += 8;
-				v3 = Detail::XXRound(v3, Detail::ReadU64LE(data + idx));      idx += 8;
-				v4 = Detail::XXRound(v4, Detail::ReadU64LE(data + idx));      idx += 8;
+				v1 = Hashing::XXRound(v1, Hashing::ReadU64LE(data + idx));      idx += 8;
+				v2 = Hashing::XXRound(v2, Hashing::ReadU64LE(data + idx));      idx += 8;
+				v3 = Hashing::XXRound(v3, Hashing::ReadU64LE(data + idx));      idx += 8;
+				v4 = Hashing::XXRound(v4, Hashing::ReadU64LE(data + idx));      idx += 8;
 			} while (idx <= limit);
 
 			h64 = std::rotl(v1, 1) + std::rotl(v2, 7) + std::rotl(v3, 12) + std::rotl(v4, 18);
-			h64 = Detail::XXMergeRound(h64, v1);
-			h64 = Detail::XXMergeRound(h64, v2);
-			h64 = Detail::XXMergeRound(h64, v3);
-			h64 = Detail::XXMergeRound(h64, v4);
+			h64 = Hashing::XXMergeRound(h64, v1);
+			h64 = Hashing::XXMergeRound(h64, v2);
+			h64 = Hashing::XXMergeRound(h64, v3);
+			h64 = Hashing::XXMergeRound(h64, v4);
 		}
 		else
 		{
-			h64 = seed + Detail::kXXPrime5;
+			h64 = seed + Hashing::kXXPrime5;
 		}
 
 		h64 += len;
 
 		while (idx + 8 <= len)
 		{
-			const U64 k1 = Detail::XXRound(0, Detail::ReadU64LE(data + idx));
+			const U64 k1 = Hashing::XXRound(0, Hashing::ReadU64LE(data + idx));
 			h64 ^= k1;
-			h64 = std::rotl(h64, 27) * Detail::kXXPrime1 + Detail::kXXPrime4;
+			h64 = std::rotl(h64, 27) * Hashing::kXXPrime1 + Hashing::kXXPrime4;
 			idx += 8;
 		}
 
 		if (idx + 4 <= len)
 		{
-			h64 ^= static_cast<U64>(Detail::ReadU32LE(data + idx)) * Detail::kXXPrime1;
-			h64 = std::rotl(h64, 23) * Detail::kXXPrime2 + Detail::kXXPrime3;
+			h64 ^= static_cast<U64>(Hashing::ReadU32LE(data + idx)) * Hashing::kXXPrime1;
+			h64 = std::rotl(h64, 23) * Hashing::kXXPrime2 + Hashing::kXXPrime3;
 			idx += 4;
 		}
 
 		while (idx < len)
 		{
-			h64 ^= static_cast<U64>(data[idx]) * Detail::kXXPrime5;
-			h64 = std::rotl(h64, 11) * Detail::kXXPrime1;
+			h64 ^= static_cast<U64>(data[idx]) * Hashing::kXXPrime5;
+			h64 = std::rotl(h64, 11) * Hashing::kXXPrime1;
 			++idx;
 		}
 
-		return Detail::XXAvalanche(h64);
+		return Hashing::XXAvalanche(h64);
 	}
 
-	NH_NODISCARD inline U64 XXHash64(const void* data, U64 len, U64 seed = 0) noexcept
+	NH_NODISCARD static inline U64 XXHash64(const void* data, U64 len, U64 seed = 0) noexcept
 	{
 		return XXHash64(static_cast<const U8*>(data), len, seed);
 	}
@@ -859,10 +859,10 @@ namespace Hashing
 		constexpr void Reset(U64 seed = 0) noexcept
 		{
 			totalLen = 0;
-			v1 = seed + Detail::kXXPrime1 + Detail::kXXPrime2;
-			v2 = seed + Detail::kXXPrime2;
+			v1 = seed + Hashing::kXXPrime1 + Hashing::kXXPrime2;
+			v2 = seed + Hashing::kXXPrime2;
 			v3 = seed;
-			v4 = seed - Detail::kXXPrime1;
+			v4 = seed - Hashing::kXXPrime1;
 			memSize = 0;
 			seedValue = seed;
 		}
@@ -886,10 +886,10 @@ namespace Hashing
 			{
 				const U32 fill = 32 - memSize;
 				for (U32 i = 0; i < fill; ++i) { mem[memSize + i] = p[i]; }
-				v1 = Detail::XXRound(v1, Detail::ReadU64LE(mem));
-				v2 = Detail::XXRound(v2, Detail::ReadU64LE(mem + 8));
-				v3 = Detail::XXRound(v3, Detail::ReadU64LE(mem + 16));
-				v4 = Detail::XXRound(v4, Detail::ReadU64LE(mem + 24));
+				v1 = Hashing::XXRound(v1, Hashing::ReadU64LE(mem));
+				v2 = Hashing::XXRound(v2, Hashing::ReadU64LE(mem + 8));
+				v3 = Hashing::XXRound(v3, Hashing::ReadU64LE(mem + 16));
+				v4 = Hashing::XXRound(v4, Hashing::ReadU64LE(mem + 24));
 				p += fill;
 				memSize = 0;
 			}
@@ -899,10 +899,10 @@ namespace Hashing
 				const U8* const limit = end - 32;
 				do
 				{
-					v1 = Detail::XXRound(v1, Detail::ReadU64LE(p));      p += 8;
-					v2 = Detail::XXRound(v2, Detail::ReadU64LE(p));      p += 8;
-					v3 = Detail::XXRound(v3, Detail::ReadU64LE(p));      p += 8;
-					v4 = Detail::XXRound(v4, Detail::ReadU64LE(p));      p += 8;
+					v1 = Hashing::XXRound(v1, Hashing::ReadU64LE(p));      p += 8;
+					v2 = Hashing::XXRound(v2, Hashing::ReadU64LE(p));      p += 8;
+					v3 = Hashing::XXRound(v3, Hashing::ReadU64LE(p));      p += 8;
+					v4 = Hashing::XXRound(v4, Hashing::ReadU64LE(p));      p += 8;
 				} while (p <= limit);
 			}
 
@@ -943,14 +943,14 @@ namespace Hashing
 			if (totalLen >= 32)
 			{
 				h64 = std::rotl(v1, 1) + std::rotl(v2, 7) + std::rotl(v3, 12) + std::rotl(v4, 18);
-				h64 = Detail::XXMergeRound(h64, v1);
-				h64 = Detail::XXMergeRound(h64, v2);
-				h64 = Detail::XXMergeRound(h64, v3);
-				h64 = Detail::XXMergeRound(h64, v4);
+				h64 = Hashing::XXMergeRound(h64, v1);
+				h64 = Hashing::XXMergeRound(h64, v2);
+				h64 = Hashing::XXMergeRound(h64, v3);
+				h64 = Hashing::XXMergeRound(h64, v4);
 			}
 			else
 			{
-				h64 = seedValue + Detail::kXXPrime5;
+				h64 = seedValue + Hashing::kXXPrime5;
 			}
 
 			h64 += totalLen;
@@ -959,27 +959,27 @@ namespace Hashing
 
 			while (idx + 8 <= memSize)
 			{
-				const U64 k1 = Detail::XXRound(0, Detail::ReadU64LE(mem + idx));
+				const U64 k1 = Hashing::XXRound(0, Hashing::ReadU64LE(mem + idx));
 				h64 ^= k1;
-				h64 = std::rotl(h64, 27) * Detail::kXXPrime1 + Detail::kXXPrime4;
+				h64 = std::rotl(h64, 27) * Hashing::kXXPrime1 + Hashing::kXXPrime4;
 				idx += 8;
 			}
 
 			if (idx + 4 <= memSize)
 			{
-				h64 ^= static_cast<U64>(Detail::ReadU32LE(mem + idx)) * Detail::kXXPrime1;
-				h64 = std::rotl(h64, 23) * Detail::kXXPrime2 + Detail::kXXPrime3;
+				h64 ^= static_cast<U64>(Hashing::ReadU32LE(mem + idx)) * Hashing::kXXPrime1;
+				h64 = std::rotl(h64, 23) * Hashing::kXXPrime2 + Hashing::kXXPrime3;
 				idx += 4;
 			}
 
 			while (idx < memSize)
 			{
-				h64 ^= static_cast<U64>(mem[idx]) * Detail::kXXPrime5;
-				h64 = std::rotl(h64, 11) * Detail::kXXPrime1;
+				h64 ^= static_cast<U64>(mem[idx]) * Hashing::kXXPrime5;
+				h64 = std::rotl(h64, 11) * Hashing::kXXPrime1;
 				++idx;
 			}
 
-			return Detail::XXAvalanche(h64);
+			return Hashing::XXAvalanche(h64);
 		}
 
 	private:
@@ -997,7 +997,7 @@ namespace Hashing
 	// 6. MurmurHash3 (32-bit seeded hashing & 128-bit low-collision fingerprints)
 	// ------------------------------------------------------------------------
 
-	NH_NODISCARD constexpr U32 Murmur3_32(const U8* data, U64 len, U32 seed = 0) noexcept
+	NH_NODISCARD static constexpr U32 Murmur3_32(const U8* data, U64 len, U32 seed = 0) noexcept
 	{
 		constexpr U32 c1 = 0xCC9E2D51u;
 		constexpr U32 c2 = 0x1B873593u;
@@ -1007,7 +1007,7 @@ namespace Hashing
 
 		for (U64 i = 0; i < nblocks; ++i)
 		{
-			U32 k1 = Detail::ReadU32LE(data + i * 4);
+			U32 k1 = Hashing::ReadU32LE(data + i * 4);
 			k1 *= c1;
 			k1 = std::rotl(k1, 15);
 			k1 *= c2;
@@ -1033,15 +1033,15 @@ namespace Hashing
 		}
 
 		h1 ^= static_cast<U32>(len);
-		return Detail::MurmurFMix32(h1);
+		return Hashing::MurmurFMix32(h1);
 	}
 
-	NH_NODISCARD inline U32 Murmur3_32(const void* data, U64 len, U32 seed = 0) noexcept
+	NH_NODISCARD static inline U32 Murmur3_32(const void* data, U64 len, U32 seed = 0) noexcept
 	{
 		return Murmur3_32(static_cast<const U8*>(data), len, seed);
 	}
 
-	NH_NODISCARD constexpr Hash128 Murmur3_128(const U8* data, U64 len, U64 seed = 0) noexcept
+	NH_NODISCARD static constexpr Hash128 Murmur3_128(const U8* data, U64 len, U64 seed = 0) noexcept
 	{
 		constexpr U64 c1 = 0x87C37B91114253D5ULL;
 		constexpr U64 c2 = 0x4CF5AD432745937FULL;
@@ -1052,8 +1052,8 @@ namespace Hashing
 
 		for (U64 i = 0; i < nblocks; ++i)
 		{
-			U64 k1 = Detail::ReadU64LE(data + i * 16);
-			U64 k2 = Detail::ReadU64LE(data + i * 16 + 8);
+			U64 k1 = Hashing::ReadU64LE(data + i * 16);
+			U64 k2 = Hashing::ReadU64LE(data + i * 16 + 8);
 
 			k1 *= c1; k1 = std::rotl(k1, 31); k1 *= c2; h1 ^= k1;
 			h1 = std::rotl(h1, 27); h1 += h2; h1 = h1 * 5ULL + 0x52DCE729ULL;
@@ -1096,8 +1096,8 @@ namespace Hashing
 		h1 += h2;
 		h2 += h1;
 
-		h1 = Detail::MurmurFMix64(h1);
-		h2 = Detail::MurmurFMix64(h2);
+		h1 = Hashing::MurmurFMix64(h1);
+		h2 = Hashing::MurmurFMix64(h2);
 
 		h1 += h2;
 		h2 += h1;
@@ -1105,7 +1105,7 @@ namespace Hashing
 		return { h1, h2 };
 	}
 
-	NH_NODISCARD inline Hash128 Murmur3_128(const void* data, U64 len, U64 seed = 0) noexcept
+	NH_NODISCARD static inline Hash128 Murmur3_128(const void* data, U64 len, U64 seed = 0) noexcept
 	{
 		return Murmur3_128(static_cast<const U8*>(data), len, seed);
 	}
@@ -1115,32 +1115,32 @@ namespace Hashing
 	//    Hardware/HID packet checksums (DualSense/DS4) & binary file integrity.
 	// ------------------------------------------------------------------------
 
-	NH_NODISCARD constexpr U32 CRC32(const U8* data, U64 len, U32 previousCrc = 0) noexcept
+	NH_NODISCARD static constexpr U32 CRC32(const U8* data, U64 len, U32 previousCrc = 0) noexcept
 	{
 		U32 crc = ~previousCrc;
 		for (U64 i = 0; i < len; ++i)
 		{
-			crc = (crc >> 8) ^ Detail::kCRC32Table.entries[(crc ^ data[i]) & 0xFFu];
+			crc = (crc >> 8) ^ Hashing::kCRC32Table.entries[(crc ^ data[i]) & 0xFFu];
 		}
 		return ~crc;
 	}
 
-	NH_NODISCARD inline U32 CRC32(const void* data, U64 len, U32 previousCrc = 0) noexcept
+	NH_NODISCARD static inline U32 CRC32(const void* data, U64 len, U32 previousCrc = 0) noexcept
 	{
 		return CRC32(static_cast<const U8*>(data), len, previousCrc);
 	}
 
-	NH_NODISCARD constexpr U32 CRC32C(const U8* data, U64 len, U32 previousCrc = 0) noexcept
+	NH_NODISCARD static constexpr U32 CRC32C(const U8* data, U64 len, U32 previousCrc = 0) noexcept
 	{
 		U32 crc = ~previousCrc;
 		for (U64 i = 0; i < len; ++i)
 		{
-			crc = (crc >> 8) ^ Detail::kCRC32CTable.entries[(crc ^ data[i]) & 0xFFu];
+			crc = (crc >> 8) ^ Hashing::kCRC32CTable.entries[(crc ^ data[i]) & 0xFFu];
 		}
 		return ~crc;
 	}
 
-	NH_NODISCARD inline U32 CRC32C(const void* data, U64 len, U32 previousCrc = 0) noexcept
+	NH_NODISCARD static inline U32 CRC32C(const void* data, U64 len, U32 previousCrc = 0) noexcept
 	{
 		return CRC32C(static_cast<const U8*>(data), len, previousCrc);
 	}
@@ -1253,7 +1253,7 @@ namespace Hashing
 			U32 w[64]{};
 			for (U32 i = 0; i < 16; ++i)
 			{
-				w[i] = Detail::ReadU32BE(block + i * 4);
+				w[i] = Hashing::ReadU32BE(block + i * 4);
 			}
 			for (U32 i = 16; i < 64; ++i)
 			{
@@ -1275,7 +1275,7 @@ namespace Hashing
 			{
 				const U32 S1 = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
 				const U32 ch = (e & f) ^ ((~e) & g);
-				const U32 temp1 = h + S1 + ch + Detail::kSHA256K[i] + w[i];
+				const U32 temp1 = h + S1 + ch + Hashing::kSHA256K[i] + w[i];
 				const U32 S0 = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
 				const U32 maj = (a & b) ^ (a & c) ^ (b & c);
 				const U32 temp2 = S0 + maj;
@@ -1306,14 +1306,14 @@ namespace Hashing
 		U32 bufferLen = 0;
 	};
 
-	NH_NODISCARD constexpr Hash256 SHA256(const U8* data, U64 len) noexcept
+	NH_NODISCARD static constexpr Hash256 SHA256(const U8* data, U64 len) noexcept
 	{
 		SHA256Stream stream;
 		stream.Update(data, len);
 		return stream.Digest();
 	}
 
-	NH_NODISCARD inline Hash256 SHA256(const void* data, U64 len) noexcept
+	NH_NODISCARD static inline Hash256 SHA256(const void* data, U64 len) noexcept
 	{
 		return SHA256(static_cast<const U8*>(data), len);
 	}
@@ -1369,7 +1369,147 @@ namespace Hashing
 		NH_NODISCARD constexpr bool operator==(const StringHashCI&) const noexcept = default;
 		NH_NODISCARD constexpr auto operator<=>(const StringHashCI&) const noexcept = default;
 	};
-} // namespace Hashing
+
+	// ------------------------------------------------------------------------
+	// 8. Generic Container Hashing (merged from Containers/Hash.hpp)
+	// ------------------------------------------------------------------------
+
+	// General-purpose fast hash-table byte hashing (WyHash64: SMHasher 100%, 48B/iter).
+	NH_NODISCARD static inline U64 Bytes(const void* data, U64 length) noexcept
+	{
+		return WyHash64(data, length);
+	}
+
+	// General-purpose fast hash-table string hashing (WyHash64Chars: transparent across String/StringView/const char*).
+	template <Character Ch>
+	NH_NODISCARD static constexpr U64 StringChars(const Ch* data, U64 count) noexcept
+	{
+		return WyHash64Chars(data, count);
+	}
+
+	template <class Key>
+	struct Hasher
+	{
+		NH_NODISCARD constexpr U64 operator()(const Key& key) const noexcept
+		{
+			if constexpr (IsIntegral<Key>)
+			{
+				return SplitMix64(static_cast<U64>(key));
+			}
+			else if constexpr (IsEnum<Key>)
+			{
+				return SplitMix64(static_cast<U64>(ToUnderlying(key)));
+			}
+			else if constexpr (IsFloatingPoint<Key>)
+			{
+				if (key == static_cast<Key>(0)) { return SplitMix64(0); }
+				if constexpr (sizeof(Key) == sizeof(U32))
+				{
+					return SplitMix64(static_cast<U64>(TypePun<U32>(key)));
+				}
+				else if constexpr (sizeof(Key) == sizeof(U64))
+				{
+					return SplitMix64(TypePun<U64>(key));
+				}
+				else
+				{
+					return Bytes(&key, sizeof(Key));
+				}
+			}
+			else if constexpr (IsPointer<Key>)
+			{
+				return SplitMix64(reinterpret_cast<U64>(key));
+			}
+			else if constexpr (requires(const Key& k) { { k.Hash() } -> Convertible<U64>; })
+			{
+				return static_cast<U64>(key.Hash());
+			}
+			else if constexpr (requires(const Key& k) { k.data(); k.size(); typename Key::value_type; } &&
+				IsCharacter<typename Key::value_type>)
+			{
+				return StringChars(key.data(), static_cast<U64>(key.size()));
+			}
+			else if constexpr (requires(const Key& k) { k.Data(); k.Size(); })
+			{
+				using ElemT = RemoveQualsReference<decltype(*key.Data())>;
+				if constexpr (IsCharacter<ElemT>)
+				{
+					return StringChars(key.Data(), static_cast<U64>(key.Size()));
+				}
+				else
+				{
+					return Bytes(key.Data(), static_cast<U64>(key.Size()) * sizeof(ElemT));
+				}
+			}
+			else if constexpr (requires(const Key& k) { k.native(); })
+			{
+				const auto& n = key.native();
+				return StringChars(n.data(), static_cast<U64>(n.size()));
+			}
+			else if constexpr (requires(const Key& k) { k.first; k.second; })
+			{
+				return Combine(Hasher<Decayed<decltype(key.first)>>{}(key.first),
+					Hasher<Decayed<decltype(key.second)>>{}(key.second));
+			}
+			else
+			{
+				static_assert(IsTriviallyCopyable<Key>, "Provide a Hashing::Hasher<Key> specialization or a .Hash() method for this key type.");
+				return Bytes(&key, sizeof(Key));
+			}
+		}
+	};
+
+	template <Character Ch>
+	struct Hasher<const Ch*>
+	{
+		NH_NODISCARD constexpr U64 operator()(const Ch* str) const noexcept
+		{
+			if (!str) { return 0; }
+			U64 len = 0;
+			while (str[len] != static_cast<Ch>(0)) { ++len; }
+			return StringChars(str, len);
+		}
+	};
+
+	template <Character Ch>
+	struct Hasher<Ch*>
+	{
+		NH_NODISCARD constexpr U64 operator()(const Ch* str) const noexcept
+		{
+			return Hasher<const Ch*>{}(str);
+		}
+	};
+
+	struct DefaultHasher
+	{
+		template <class Key>
+		NH_NODISCARD constexpr U64 operator()(const Key& key) const noexcept
+		{
+			return Hasher<Decayed<Key>>{}(key);
+		}
+	};
+
+	template <class Key>
+	NH_NODISCARD static constexpr U64 Any(const Key& key) noexcept
+	{
+		return Hasher<Decayed<Key>>{}(key);
+	}
+
+private:
+	STATIC_CLASS(Hashing);
+};
+
+template <class LookupKey, class Key, class HasherType>
+concept TransparentLookupKey =
+	!IsSame<Decayed<LookupKey>, Decayed<Key>> &&
+	!IsArithmetic<Key> &&
+	!IsEnum<Key> &&
+	!IsPointer<Key> &&
+	requires(const Key& a, const LookupKey& b, const HasherType& hasher)
+	{
+		{ a == b } -> Convertible<bool>;
+		{ hasher(b) } -> Convertible<U64>;
+	};
 
 // ============================================================================
 // Global Compile-Time / Runtime Switch-Case String Hashing (FNV-1a backed)
@@ -1487,22 +1627,16 @@ NH_NODISCARD consteval U32 operator""_HashCI32(const C* str, U64 length) noexcep
 // ============================================================================
 // Compile-Time Standard Test Vector Verification
 // ============================================================================
-namespace Hashing::Detail
-{
-	inline constexpr U8 kCheck123456789[9] = { '1','2','3','4','5','6','7','8','9' };
-	inline constexpr U8 kCheckHello[5]     = { 'h','e','l','l','o' };
-
-	static_assert(FNV1a32("", 0) == 0x811C9DC5u, "FNV1a32 empty vector mismatch");
-	static_assert(FNV1a32("foobar", 6) == 0xBF9CF968u, "FNV1a32 'foobar' vector mismatch");
-	static_assert(FNV1a64("", 0) == 0xCBF29CE484222325ULL, "FNV1a64 empty vector mismatch");
-	static_assert(FNV1a64("foobar", 6) == 0x85944171F73967E8ULL, "FNV1a64 'foobar' vector mismatch");
-	static_assert("Hello"_HashCI == "hello"_HashCI, "Case-insensitive _HashCI mismatch");
-	static_assert(CRC32(kCheck123456789, 9) == 0xCBF43926u, "CRC32 IEEE 802.3 check value mismatch");
-	static_assert(CRC32C(kCheck123456789, 9) == 0xE3069283u, "CRC32C Castagnoli check value mismatch");
-	static_assert(XXHash64(static_cast<const U8*>(nullptr), 0, 0) == 0xEF46DB3751D8E999ULL, "XXHash64 empty vector mismatch");
-	static_assert(Murmur3_32(kCheckHello, 5, 0) == 0x248BFA47u, "Murmur3_32 'hello' vector mismatch");
-	static_assert(SHA256(static_cast<const U8*>(nullptr), 0).bytes[0] == 0xE3u &&
-	              SHA256(static_cast<const U8*>(nullptr), 0).bytes[1] == 0xB0u &&
-	              SHA256(static_cast<const U8*>(nullptr), 0).bytes[2] == 0xC4u &&
-	              SHA256(static_cast<const U8*>(nullptr), 0).bytes[3] == 0x42u, "SHA256 empty vector mismatch");
-}
+static_assert(Hashing::FNV1a32("", 0) == 0x811C9DC5u, "FNV1a32 empty vector mismatch");
+static_assert(Hashing::FNV1a32("foobar", 6) == 0xBF9CF968u, "FNV1a32 'foobar' vector mismatch");
+static_assert(Hashing::FNV1a64("", 0) == 0xCBF29CE484222325ULL, "FNV1a64 empty vector mismatch");
+static_assert(Hashing::FNV1a64("foobar", 6) == 0x85944171F73967E8ULL, "FNV1a64 'foobar' vector mismatch");
+static_assert("Hello"_HashCI == "hello"_HashCI, "Case-insensitive _HashCI mismatch");
+static_assert([]() consteval { constexpr U8 k[] = { '1','2','3','4','5','6','7','8','9' }; return Hashing::CRC32(k, 9); }() == 0xCBF43926u, "CRC32 IEEE 802.3 check value mismatch");
+static_assert([]() consteval { constexpr U8 k[] = { '1','2','3','4','5','6','7','8','9' }; return Hashing::CRC32C(k, 9); }() == 0xE3069283u, "CRC32C Castagnoli check value mismatch");
+static_assert(Hashing::XXHash64(static_cast<const U8*>(nullptr), 0, 0) == 0xEF46DB3751D8E999ULL, "XXHash64 empty vector mismatch");
+static_assert([]() consteval { constexpr U8 k[] = { 'h','e','l','l','o' }; return Hashing::Murmur3_32(k, 5, 0); }() == 0x248BFA47u, "Murmur3_32 'hello' vector mismatch");
+static_assert(Hashing::SHA256(static_cast<const U8*>(nullptr), 0).bytes[0] == 0xE3u &&
+              Hashing::SHA256(static_cast<const U8*>(nullptr), 0).bytes[1] == 0xB0u &&
+              Hashing::SHA256(static_cast<const U8*>(nullptr), 0).bytes[2] == 0xC4u &&
+              Hashing::SHA256(static_cast<const U8*>(nullptr), 0).bytes[3] == 0x42u, "SHA256 empty vector mismatch");

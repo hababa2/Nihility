@@ -9,11 +9,8 @@
 #include <algorithm>
 #include <cmath>
 
-namespace
-{
-	constexpr U32 CustomSettingsMagic = 0x5343484Eu; // "NHCS"
-	constexpr U32 CustomSettingsVersion = 1u;
-}
+static constexpr U32 CustomSettingsMagic = 0x5343484Eu; // "NHCS"
+static constexpr U32 CustomSettingsVersion = 1u;
 
 SettingsData Settings::data = {};
 Hashmap<String, CustomSettingValue> Settings::customSettings{};

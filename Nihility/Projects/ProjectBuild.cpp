@@ -13,170 +13,167 @@
 #include <cstdio>
 #include <cstring>
 
-namespace
+static bool EmbedCustomIconInExecutable(const Path& exePath, const Path& icoPath)
 {
-	bool EmbedCustomIconInExecutable(const Path& exePath, const Path& icoPath)
+	if (exePath.Empty() || icoPath.Empty() || !FileSystem::IsFile(exePath) || !FileSystem::IsFile(icoPath))
 	{
-		if (exePath.Empty() || icoPath.Empty() || !FileSystem::IsFile(exePath) || !FileSystem::IsFile(icoPath))
-		{
-			return false;
-		}
+		return false;
+	}
 
-		HANDLE hFile = CreateFileW(icoPath.ToWide().CStr(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (hFile == INVALID_HANDLE_VALUE) { return false; }
+	HANDLE hFile = CreateFileW(icoPath.ToWide().CStr(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hFile == INVALID_HANDLE_VALUE) { return false; }
 
-		LARGE_INTEGER fileSize{};
-		if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart < 22 || fileSize.QuadPart > 16 * 1024 * 1024)
-		{
-			CloseHandle(hFile);
-			return false;
-		}
-
-		Vector<U8> icoBytes(static_cast<U64>(fileSize.QuadPart), 0);
-		DWORD bytesRead = 0;
-		const BOOL readOk = ReadFile(hFile, icoBytes.Data(), static_cast<DWORD>(icoBytes.Size()), &bytesRead, nullptr);
+	LARGE_INTEGER fileSize{};
+	if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart < 22 || fileSize.QuadPart > 16 * 1024 * 1024)
+	{
 		CloseHandle(hFile);
-		if (!readOk || bytesRead != static_cast<DWORD>(icoBytes.Size())) { return false; }
+		return false;
+	}
+
+	Vector<U8> icoBytes(static_cast<U64>(fileSize.QuadPart), 0);
+	DWORD bytesRead = 0;
+	const BOOL readOk = ReadFile(hFile, icoBytes.Data(), static_cast<DWORD>(icoBytes.Size()), &bytesRead, nullptr);
+	CloseHandle(hFile);
+	if (!readOk || bytesRead != static_cast<DWORD>(icoBytes.Size())) { return false; }
 
 #pragma pack(push, 1)
-		struct IcoHeader { U16 reserved; U16 type; U16 count; };
-		struct IcoDirEntry { U8 width; U8 height; U8 colorCount; U8 reserved; U16 planes; U16 bitCount; U32 bytesInRes; U32 imageOffset; };
-		struct GrpIconDirEntry { U8 width; U8 height; U8 colorCount; U8 reserved; U16 planes; U16 bitCount; U32 bytesInRes; U16 id; };
+	struct IcoHeader { U16 reserved; U16 type; U16 count; };
+	struct IcoDirEntry { U8 width; U8 height; U8 colorCount; U8 reserved; U16 planes; U16 bitCount; U32 bytesInRes; U32 imageOffset; };
+	struct GrpIconDirEntry { U8 width; U8 height; U8 colorCount; U8 reserved; U16 planes; U16 bitCount; U32 bytesInRes; U16 id; };
 #pragma pack(pop)
 
-		IcoHeader hdr{};
-		std::memcpy(&hdr, icoBytes.Data(), sizeof(IcoHeader));
-		if (hdr.reserved != 0 || hdr.type != 1 || hdr.count == 0 || hdr.count > 64) { return false; }
-		if (sizeof(IcoHeader) + static_cast<U64>(hdr.count) * sizeof(IcoDirEntry) > icoBytes.Size()) { return false; }
+	IcoHeader hdr{};
+	std::memcpy(&hdr, icoBytes.Data(), sizeof(IcoHeader));
+	if (hdr.reserved != 0 || hdr.type != 1 || hdr.count == 0 || hdr.count > 64) { return false; }
+	if (sizeof(IcoHeader) + static_cast<U64>(hdr.count) * sizeof(IcoDirEntry) > icoBytes.Size()) { return false; }
 
-		HANDLE hUpdate = BeginUpdateResourceW(exePath.ToWide().CStr(), FALSE);
-		if (!hUpdate) { return false; }
+	HANDLE hUpdate = BeginUpdateResourceW(exePath.ToWide().CStr(), FALSE);
+	if (!hUpdate) { return false; }
 
-		const U64 grpSize = sizeof(IcoHeader) + static_cast<U64>(hdr.count) * sizeof(GrpIconDirEntry);
-		Vector<U8> grpBytes(grpSize, 0);
-		std::memcpy(grpBytes.Data(), &hdr, sizeof(IcoHeader));
+	const U64 grpSize = sizeof(IcoHeader) + static_cast<U64>(hdr.count) * sizeof(GrpIconDirEntry);
+	Vector<U8> grpBytes(grpSize, 0);
+	std::memcpy(grpBytes.Data(), &hdr, sizeof(IcoHeader));
 
-		bool ok = true;
-		for (U16 i = 0; i < hdr.count; ++i)
+	bool ok = true;
+	for (U16 i = 0; i < hdr.count; ++i)
+	{
+		IcoDirEntry dir{};
+		std::memcpy(&dir, icoBytes.Data() + sizeof(IcoHeader) + static_cast<U64>(i) * sizeof(IcoDirEntry), sizeof(IcoDirEntry));
+		if (static_cast<U64>(dir.imageOffset) + dir.bytesInRes > icoBytes.Size())
 		{
-			IcoDirEntry dir{};
-			std::memcpy(&dir, icoBytes.Data() + sizeof(IcoHeader) + static_cast<U64>(i) * sizeof(IcoDirEntry), sizeof(IcoDirEntry));
-			if (static_cast<U64>(dir.imageOffset) + dir.bytesInRes > icoBytes.Size())
-			{
-				ok = false;
-				break;
-			}
-
-			const U16 iconId = static_cast<U16>(1u + i);
-			if (!UpdateResourceW(
-				hUpdate,
-				RT_ICON,
-				MAKEINTRESOURCEW(iconId),
-				MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
-				icoBytes.Data() + dir.imageOffset,
-				dir.bytesInRes))
-			{
-				ok = false;
-				break;
-			}
-
-			GrpIconDirEntry grp{};
-			grp.width = dir.width;
-			grp.height = dir.height;
-			grp.colorCount = dir.colorCount;
-			grp.reserved = dir.reserved;
-			grp.planes = dir.planes;
-			grp.bitCount = dir.bitCount;
-			grp.bytesInRes = dir.bytesInRes;
-			grp.id = iconId;
-			std::memcpy(grpBytes.Data() + sizeof(IcoHeader) + static_cast<U64>(i) * sizeof(GrpIconDirEntry), &grp, sizeof(GrpIconDirEntry));
+			ok = false;
+			break;
 		}
 
-		if (ok)
+		const U16 iconId = static_cast<U16>(1u + i);
+		if (!UpdateResourceW(
+			hUpdate,
+			RT_ICON,
+			MAKEINTRESOURCEW(iconId),
+			MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
+			icoBytes.Data() + dir.imageOffset,
+			dir.bytesInRes))
 		{
-			// Resource ID 101 matches NihilityRuntime.rc
-			ok = UpdateResourceW(
-				hUpdate,
-				RT_GROUP_ICON,
-				MAKEINTRESOURCEW(101),
-				MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
-				grpBytes.Data(),
-				static_cast<DWORD>(grpBytes.Size())
-			) != FALSE;
+			ok = false;
+			break;
 		}
 
-		return EndUpdateResourceW(hUpdate, ok ? FALSE : TRUE) != FALSE && ok;
+		GrpIconDirEntry grp{};
+		grp.width = dir.width;
+		grp.height = dir.height;
+		grp.colorCount = dir.colorCount;
+		grp.reserved = dir.reserved;
+		grp.planes = dir.planes;
+		grp.bitCount = dir.bitCount;
+		grp.bytesInRes = dir.bytesInRes;
+		grp.id = iconId;
+		std::memcpy(grpBytes.Data() + sizeof(IcoHeader) + static_cast<U64>(i) * sizeof(GrpIconDirEntry), &grp, sizeof(GrpIconDirEntry));
 	}
 
-	bool IsSourceExtension(const Path& p)
+	if (ok)
 	{
-		StringView ext = p.ExtensionView();
-		return ext == ".cpp" || ext == ".c" || ext == ".cc" ||
-			ext == ".hpp" || ext == ".h" || ext == ".inl";
+		// Resource ID 101 matches NihilityRuntime.rc
+		ok = UpdateResourceW(
+			hUpdate,
+			RT_GROUP_ICON,
+			MAKEINTRESOURCEW(101),
+			MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
+			grpBytes.Data(),
+			static_cast<DWORD>(grpBytes.Size())
+		) != FALSE;
 	}
 
-	bool IsHeaderExtension(const Path& p)
+	return EndUpdateResourceW(hUpdate, ok ? FALSE : TRUE) != FALSE && ok;
+}
+
+static bool IsSourceExtension(const Path& p)
+{
+	StringView ext = p.ExtensionView();
+	return ext == ".cpp" || ext == ".c" || ext == ".cc" ||
+		ext == ".hpp" || ext == ".h" || ext == ".inl";
+}
+
+static bool IsHeaderExtension(const Path& p)
+{
+	StringView ext = p.ExtensionView();
+	return ext == ".hpp" || ext == ".h" || ext == ".inl";
+}
+
+static bool RunProcessCapture(const WString& commandLine, const Path& workingDir, String& outLog, DWORD& outExitCode)
+{
+	SECURITY_ATTRIBUTES sa{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
+	HANDLE readPipe = nullptr;
+	HANDLE writePipe = nullptr;
+	if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) { return false; }
+	SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+
+	STARTUPINFOW si{};
+	si.cb = sizeof(STARTUPINFOW);
+	si.dwFlags = STARTF_USESTDHANDLES;
+	si.hStdOutput = writePipe;
+	si.hStdError = writePipe;
+	si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+	PROCESS_INFORMATION pi{};
+	WString mutableCmd = commandLine;
+	WString wideDir = workingDir.Empty() ? WString{} : workingDir.ToWide();
+
+	BOOL started = CreateProcessW(
+		nullptr,
+		mutableCmd.Data(),
+		nullptr,
+		nullptr,
+		TRUE,
+		CREATE_NO_WINDOW,
+		nullptr,
+		wideDir.Empty() ? nullptr : wideDir.CStr(),
+		&si,
+		&pi
+	);
+
+	CloseHandle(writePipe);
+
+	if (!started)
 	{
-		StringView ext = p.ExtensionView();
-		return ext == ".hpp" || ext == ".h" || ext == ".inl";
-	}
-
-	bool RunProcessCapture(const WString& commandLine, const Path& workingDir, String& outLog, DWORD& outExitCode)
-	{
-		SECURITY_ATTRIBUTES sa{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
-		HANDLE readPipe = nullptr;
-		HANDLE writePipe = nullptr;
-		if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) { return false; }
-		SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
-
-		STARTUPINFOW si{};
-		si.cb = sizeof(STARTUPINFOW);
-		si.dwFlags = STARTF_USESTDHANDLES;
-		si.hStdOutput = writePipe;
-		si.hStdError = writePipe;
-		si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-
-		PROCESS_INFORMATION pi{};
-		WString mutableCmd = commandLine;
-		WString wideDir = workingDir.Empty() ? WString{} : workingDir.ToWide();
-
-		BOOL started = CreateProcessW(
-			nullptr,
-			mutableCmd.Data(),
-			nullptr,
-			nullptr,
-			TRUE,
-			CREATE_NO_WINDOW,
-			nullptr,
-			wideDir.Empty() ? nullptr : wideDir.CStr(),
-			&si,
-			&pi
-		);
-
-		CloseHandle(writePipe);
-
-		if (!started)
-		{
-			CloseHandle(readPipe);
-			return false;
-		}
-
-		C buffer[2048];
-		DWORD bytesRead = 0;
-		while (ReadFile(readPipe, buffer, sizeof(buffer) - 1, &bytesRead, nullptr) && bytesRead > 0)
-		{
-			buffer[bytesRead] = '\0';
-			outLog.AppendRaw(buffer, bytesRead);
-		}
-
-		WaitForSingleObject(pi.hProcess, INFINITE);
-		GetExitCodeProcess(pi.hProcess, &outExitCode);
-
 		CloseHandle(readPipe);
-		CloseHandle(pi.hThread);
-		CloseHandle(pi.hProcess);
-		return true;
+		return false;
 	}
+
+	C buffer[2048];
+	DWORD bytesRead = 0;
+	while (ReadFile(readPipe, buffer, sizeof(buffer) - 1, &bytesRead, nullptr) && bytesRead > 0)
+	{
+		buffer[bytesRead] = '\0';
+		outLog.AppendRaw(buffer, bytesRead);
+	}
+
+	WaitForSingleObject(pi.hProcess, INFINITE);
+	GetExitCodeProcess(pi.hProcess, &outExitCode);
+
+	CloseHandle(readPipe);
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	return true;
 }
 
 Path ProjectBuilder::ResolveNihilityRoot()

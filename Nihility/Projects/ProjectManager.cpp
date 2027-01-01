@@ -8,8 +8,8 @@
 #include "Core/Time.hpp"
 #include "Core/Logger.hpp"
 #include "Core/Events.hpp"
-#include "Core/SaveSystem.hpp"
-#include "Core/DevConsole.hpp"
+#include "Systems/SaveSystem.hpp"
+#include "Systems/DevConsole.hpp"
 #include "Platform/Platform.hpp"
 #include "Platform/Input.hpp"
 #include "Platform/DiscordRPC.hpp"
@@ -292,7 +292,12 @@ void ProjectManager::MountAndActivate(Project&& loadedProject)
 
 	activeProject = Move(loadedProject);
 	Tilemap::SetUnitSize(static_cast<F32>(activeProject.config.unitSize));
-	FileIO::MountProject(activeProject);
+	FileIO::MountProject(
+		activeProject.rootDirectory,
+		activeProject.assetDirectory,
+		activeProject.configDirectory,
+		activeProject.cacheDirectory
+	);
 	Shader::RefreshSession(true);
 	RenderGraph::LoadProjectConfig();
 	Input::LoadProjectDefaults("config://input.cfg", true);

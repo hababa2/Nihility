@@ -9,15 +9,13 @@
 #include "Core/DataWriter.hpp"
 #include "Rendering/VulkanInclude.hpp"
 #include "Rendering/Renderer.hpp"
+#include "Resources/Resources.hpp"
 #include "Resources/Scene.hpp"
 
 #include "vma/vk_mem_alloc.h"
 
-namespace
-{
-	constexpr U32 TilemapMagicV2 = 0x32504D54u; // "TMP2"
-	constexpr U32 TilemapFormatVersion = 2;
-}
+static constexpr U32 TilemapMagicV2 = 0x32504D54u; // "TMP2"
+static constexpr U32 TilemapFormatVersion = 2;
 
 TilemapChunk::TilemapChunk() {}
 
@@ -767,102 +765,99 @@ void Tilemap::MarkAllChunksDirty()
 	}
 }
 
-namespace
+static bool GetSubTileAABB(U32 flags, I32 tx, I32 ty, F32 s, F32& minX, F32& minY, F32& maxX, F32& maxY)
 {
-	bool GetSubTileAABB(U32 flags, I32 tx, I32 ty, F32 s, F32& minX, F32& minY, F32& maxX, F32& maxY)
+	const F32 x0 = tx * s;
+	const F32 y0 = ty * s;
+	const F32 x1 = x0 + s;
+	const F32 y1 = y0 + s;
+	const F32 xm = x0 + s * 0.5f;
+	const F32 ym = y0 + s * 0.5f;
+
+	switch (static_cast<CollisionType>(flags))
 	{
-		const F32 x0 = tx * s;
-		const F32 y0 = ty * s;
-		const F32 x1 = x0 + s;
-		const F32 y1 = y0 + s;
-		const F32 xm = x0 + s * 0.5f;
-		const F32 ym = y0 + s * 0.5f;
-
-		switch (static_cast<CollisionType>(flags))
-		{
-		case CollisionType::Solid:
-		case CollisionType::Slippery:
-			minX = x0; minY = y0; maxX = x1; maxY = y1; return true;
-		case CollisionType::HalfBottom:
-			minX = x0; minY = ym; maxX = x1; maxY = y1; return true;
-		case CollisionType::HalfTop:
-			minX = x0; minY = y0; maxX = x1; maxY = ym; return true;
-		case CollisionType::HalfLeft:
-			minX = x0; minY = y0; maxX = xm; maxY = y1; return true;
-		case CollisionType::HalfRight:
-			minX = xm; minY = y0; maxX = x1; maxY = y1; return true;
-		default:
-			return false;
-		}
-	}
-
-	bool IsFloorSlope(U32 flags)
-	{
-		return flags == (U32)CollisionType::SlopeUpRight || flags == (U32)CollisionType::SlopeUpLeft;
-	}
-
-	bool IsCeilingSlope(U32 flags)
-	{
-		return flags == (U32)CollisionType::SlopeCeilingRight || flags == (U32)CollisionType::SlopeCeilingLeft;
-	}
-
-	// Returns floor slope surface Y for a body with horizontal span [bodyLeft, bodyRight]
-	bool EvalFloorSlopeY(U32 flags, I32 tx, I32 ty, F32 s, F32 bodyLeft, F32 bodyRight, F32& outSurfaceY)
-	{
-		const F32 x0 = tx * s;
-		const F32 x1 = x0 + s;
-		const F32 y0 = ty * s;
-		const F32 y1 = y0 + s;
-
-		if (bodyRight <= x0 || bodyLeft >= x1) { return false; }
-
-		if (flags == (U32)CollisionType::SlopeUpRight)
-		{
-			// '/' slope: highest contact is bodyRight clamped to [x0, x1]
-			const F32 sampleX = Math::Clamp(bodyRight, x0, x1);
-			const F32 u = (sampleX - x0) / s;
-			outSurfaceY = y1 - u * s;
-			return true;
-		}
-		if (flags == (U32)CollisionType::SlopeUpLeft)
-		{
-			// '\' slope: highest contact is bodyLeft clamped to [x0, x1]
-			const F32 sampleX = Math::Clamp(bodyLeft, x0, x1);
-			const F32 u = (sampleX - x0) / s;
-			outSurfaceY = y0 + u * s;
-			return true;
-		}
+	case CollisionType::Solid:
+	case CollisionType::Slippery:
+		minX = x0; minY = y0; maxX = x1; maxY = y1; return true;
+	case CollisionType::HalfBottom:
+		minX = x0; minY = ym; maxX = x1; maxY = y1; return true;
+	case CollisionType::HalfTop:
+		minX = x0; minY = y0; maxX = x1; maxY = ym; return true;
+	case CollisionType::HalfLeft:
+		minX = x0; minY = y0; maxX = xm; maxY = y1; return true;
+	case CollisionType::HalfRight:
+		minX = xm; minY = y0; maxX = x1; maxY = y1; return true;
+	default:
 		return false;
 	}
+}
 
-	// Returns ceiling slope bottom Y for a body with horizontal span [bodyLeft, bodyRight]
-	bool EvalCeilingSlopeY(U32 flags, I32 tx, I32 ty, F32 s, F32 bodyLeft, F32 bodyRight, F32& outCeilY)
+static bool IsFloorSlope(U32 flags)
+{
+	return flags == (U32)CollisionType::SlopeUpRight || flags == (U32)CollisionType::SlopeUpLeft;
+}
+
+static bool IsCeilingSlope(U32 flags)
+{
+	return flags == (U32)CollisionType::SlopeCeilingRight || flags == (U32)CollisionType::SlopeCeilingLeft;
+}
+
+// Returns floor slope surface Y for a body with horizontal span [bodyLeft, bodyRight]
+static bool EvalFloorSlopeY(U32 flags, I32 tx, I32 ty, F32 s, F32 bodyLeft, F32 bodyRight, F32& outSurfaceY)
+{
+	const F32 x0 = tx * s;
+	const F32 x1 = x0 + s;
+	const F32 y0 = ty * s;
+	const F32 y1 = y0 + s;
+
+	if (bodyRight <= x0 || bodyLeft >= x1) { return false; }
+
+	if (flags == (U32)CollisionType::SlopeUpRight)
 	{
-		const F32 x0 = tx * s;
-		const F32 x1 = x0 + s;
-		const F32 y0 = ty * s;
-		const F32 y1 = y0 + s;
-
-		if (bodyRight <= x0 || bodyLeft >= x1) { return false; }
-
-		if (flags == (U32)CollisionType::SlopeCeilingRight)
-		{
-			// Top-left wedge: lowest ceiling contact is bodyLeft clamped to [x0, x1]
-			const F32 sampleX = Math::Clamp(bodyLeft, x0, x1);
-			const F32 u = (sampleX - x0) / s;
-			outCeilY = y1 - u * s;
-			return true;
-		}
-		if (flags == (U32)CollisionType::SlopeCeilingLeft)
-		{
-			// Top-right wedge: lowest ceiling contact is bodyRight clamped to [x0, x1]
-			const F32 sampleX = Math::Clamp(bodyRight, x0, x1);
-			const F32 u = (sampleX - x0) / s;
-			outCeilY = y0 + u * s;
-			return true;
-		}
-		return false;
+		// '/' slope: highest contact is bodyRight clamped to [x0, x1]
+		const F32 sampleX = Math::Clamp(bodyRight, x0, x1);
+		const F32 u = (sampleX - x0) / s;
+		outSurfaceY = y1 - u * s;
+		return true;
 	}
+	if (flags == (U32)CollisionType::SlopeUpLeft)
+	{
+		// '\' slope: highest contact is bodyLeft clamped to [x0, x1]
+		const F32 sampleX = Math::Clamp(bodyLeft, x0, x1);
+		const F32 u = (sampleX - x0) / s;
+		outSurfaceY = y0 + u * s;
+		return true;
+	}
+	return false;
+}
+
+// Returns ceiling slope bottom Y for a body with horizontal span [bodyLeft, bodyRight]
+static bool EvalCeilingSlopeY(U32 flags, I32 tx, I32 ty, F32 s, F32 bodyLeft, F32 bodyRight, F32& outCeilY)
+{
+	const F32 x0 = tx * s;
+	const F32 x1 = x0 + s;
+	const F32 y0 = ty * s;
+	const F32 y1 = y0 + s;
+
+	if (bodyRight <= x0 || bodyLeft >= x1) { return false; }
+
+	if (flags == (U32)CollisionType::SlopeCeilingRight)
+	{
+		// Top-left wedge: lowest ceiling contact is bodyLeft clamped to [x0, x1]
+		const F32 sampleX = Math::Clamp(bodyLeft, x0, x1);
+		const F32 u = (sampleX - x0) / s;
+		outCeilY = y1 - u * s;
+		return true;
+	}
+	if (flags == (U32)CollisionType::SlopeCeilingLeft)
+	{
+		// Top-right wedge: lowest ceiling contact is bodyRight clamped to [x0, x1]
+		const F32 sampleX = Math::Clamp(bodyRight, x0, x1);
+		const F32 u = (sampleX - x0) / s;
+		outCeilY = y0 + u * s;
+		return true;
+	}
+	return false;
 }
 
 bool Tilemap::SweepX(Transform2D& transform, const ColliderAABB& aabb, Vector2& velocity, F32 dt, U32* outHitType)

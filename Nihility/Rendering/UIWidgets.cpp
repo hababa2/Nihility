@@ -16,85 +16,78 @@
 #include <cstdio>
 #include <cstdlib>
 
-namespace
+
+static bool IsWordChar(C c)
 {
-	bool IsPrintableAscii(C c)
-	{
-		U8 uc = static_cast<U8>(c);
-		return uc >= 32 && uc <= 126;
-	}
+	U8 uc = static_cast<U8>(c);
+	return std::isalnum(uc) != 0 || c == '_';
+}
 
-	bool IsWordChar(C c)
-	{
-		U8 uc = static_cast<U8>(c);
-		return std::isalnum(uc) != 0 || c == '_';
-	}
 
-	bool IsShiftDown()
-	{
-		return Input::ButtonDown(ButtonCode::Shift) ||
-			Input::ButtonDown(ButtonCode::LShift) ||
-			Input::ButtonDown(ButtonCode::RShift);
-	}
+static U32 FindPrevWordBoundary(const String& s, U32 pos)
+{
+	if (pos == 0) { return 0; }
+	U32 i = Math::Min(pos, (U32)s.Length());
+	while (i > 0 && s[i - 1] == ' ') { --i; }
+	if (i == 0) { return 0; }
+	bool word = IsWordChar(s[i - 1]);
+	while (i > 0 && s[i - 1] != ' ' && IsWordChar(s[i - 1]) == word) { --i; }
+	return i;
+}
 
-	bool IsCtrlDown()
+static U32 FindNextWordBoundary(const String& s, U32 pos)
+{
+	U32 len = (U32)s.Length();
+	U32 i = Math::Min(pos, len);
+	if (i >= len) { return len; }
+	if (s[i] == ' ')
 	{
-		return Input::ButtonDown(ButtonCode::Ctrl) ||
-			Input::ButtonDown(ButtonCode::LCtrl) ||
-			Input::ButtonDown(ButtonCode::RCtrl);
+		while (i < len && s[i] == ' ') { ++i; }
 	}
-
-	U32 FindPrevWordBoundary(const String& s, U32 pos)
+	else
 	{
-		if (pos == 0) { return 0; }
-		U32 i = Math::Min(pos, (U32)s.Length());
-		while (i > 0 && s[i - 1] == ' ') { --i; }
-		if (i == 0) { return 0; }
-		bool word = IsWordChar(s[i - 1]);
-		while (i > 0 && s[i - 1] != ' ' && IsWordChar(s[i - 1]) == word) { --i; }
-		return i;
+		bool word = IsWordChar(s[i]);
+		while (i < len && s[i] != ' ' && IsWordChar(s[i]) == word) { ++i; }
+		while (i < len && s[i] == ' ') { ++i; }
 	}
+	return i;
+}
 
-	U32 FindNextWordBoundary(const String& s, U32 pos)
+
+static bool AcceptsCharacter(const UITextInput& input, C c)
+{
+	if (!UI::IsPrintableAscii(c)) { return false; }
+
+	switch (input.type)
 	{
-		U32 len = (U32)s.Length();
-		U32 i = Math::Min(pos, len);
-		if (i >= len) { return len; }
-		if (s[i] == ' ')
+	case UITextInput::InputType::Text:
+		return true;
+
+	case UITextInput::InputType::Integer:
+	{
+		if (c >= '0' && c <= '9') { return true; }
+		if (c != '-') { return false; }
+		U32 insertPos = input.HasSelection() ? input.SelectionStart() : input.caretIndex;
+		if (insertPos != 0) { return false; }
+		U32 selStart = input.SelectionStart();
+		U32 selEnd = input.SelectionEnd();
+		for (U32 i = 0; i < (U32)input.text.Length(); ++i)
 		{
-			while (i < len && s[i] == ' ') { ++i; }
+			if (input.HasSelection() && i >= selStart && i < selEnd) { continue; }
+			if (input.text[i] == '-') { return false; }
 		}
-		else
-		{
-			bool word = IsWordChar(s[i]);
-			while (i < len && s[i] != ' ' && IsWordChar(s[i]) == word) { ++i; }
-			while (i < len && s[i] == ' ') { ++i; }
-		}
-		return i;
+		return true;
 	}
 
-	const String& ActiveDisplayText(const UIText& textComp)
+	case UITextInput::InputType::Float:
 	{
-		return (!textComp.wrappedText.Empty()) ? textComp.wrappedText : textComp.text;
-	}
-
-	bool AcceptsCharacter(const UITextInput& input, C c)
-	{
-		if (!IsPrintableAscii(c)) { return false; }
-
-		switch (input.type)
+		if (c >= '0' && c <= '9') { return true; }
+		U32 selStart = input.SelectionStart();
+		U32 selEnd = input.SelectionEnd();
+		U32 insertPos = input.HasSelection() ? selStart : input.caretIndex;
+		if (c == '-')
 		{
-		case UITextInput::InputType::Text:
-			return true;
-
-		case UITextInput::InputType::Integer:
-		{
-			if (c >= '0' && c <= '9') { return true; }
-			if (c != '-') { return false; }
-			U32 insertPos = input.HasSelection() ? input.SelectionStart() : input.caretIndex;
 			if (insertPos != 0) { return false; }
-			U32 selStart = input.SelectionStart();
-			U32 selEnd = input.SelectionEnd();
 			for (U32 i = 0; i < (U32)input.text.Length(); ++i)
 			{
 				if (input.HasSelection() && i >= selStart && i < selEnd) { continue; }
@@ -102,52 +95,34 @@ namespace
 			}
 			return true;
 		}
-
-		case UITextInput::InputType::Float:
+		if (c == '.')
 		{
-			if (c >= '0' && c <= '9') { return true; }
-			U32 selStart = input.SelectionStart();
-			U32 selEnd = input.SelectionEnd();
-			U32 insertPos = input.HasSelection() ? selStart : input.caretIndex;
-			if (c == '-')
+			for (U32 i = 0; i < (U32)input.text.Length(); ++i)
 			{
-				if (insertPos != 0) { return false; }
-				for (U32 i = 0; i < (U32)input.text.Length(); ++i)
-				{
-					if (input.HasSelection() && i >= selStart && i < selEnd) { continue; }
-					if (input.text[i] == '-') { return false; }
-				}
-				return true;
+				if (input.HasSelection() && i >= selStart && i < selEnd) { continue; }
+				if (input.text[i] == '.') { return false; }
 			}
-			if (c == '.')
-			{
-				for (U32 i = 0; i < (U32)input.text.Length(); ++i)
-				{
-					if (input.HasSelection() && i >= selStart && i < selEnd) { continue; }
-					if (input.text[i] == '.') { return false; }
-				}
-				return true;
-			}
-			return false;
+			return true;
 		}
-		}
-
 		return false;
 	}
-
-	bool DeleteSelectedText(UITextInput& input)
-	{
-		if (!input.HasSelection()) { return false; }
-		U32 start = Math::Min(input.SelectionStart(), (U32)input.text.Length());
-		U32 end = Math::Min(input.SelectionEnd(), (U32)input.text.Length());
-		if (end > start)
-		{
-			input.text.Erase(start, end - start);
-		}
-		input.caretIndex = start;
-		input.selectionAnchor = start;
-		return true;
 	}
+
+	return false;
+}
+
+static bool DeleteSelectedText(UITextInput& input)
+{
+	if (!input.HasSelection()) { return false; }
+	U32 start = Math::Min(input.SelectionStart(), (U32)input.text.Length());
+	U32 end = Math::Min(input.SelectionEnd(), (U32)input.text.Length());
+	if (end > start)
+	{
+		input.text.Erase(start, end - start);
+	}
+	input.caretIndex = start;
+	input.selectionAnchor = start;
+	return true;
 }
 
 void UI::ProcessTextInput(U32 id)
@@ -250,7 +225,7 @@ void UI::ProcessTextInput(U32 id)
 		else
 		{
 			input.caretIndex = clickedIndex;
-			if (!IsShiftDown() || !wasFocused)
+			if (!Input::ShiftDown() || !wasFocused)
 			{
 				input.selectionAnchor = clickedIndex;
 			}
@@ -287,8 +262,8 @@ void UI::ProcessTextInput(U32 id)
 			F32 speed = (input.dragSpeed > 0.0f)
 				? input.dragSpeed
 				: ((input.type == UITextInput::InputType::Integer) ? 0.25f : 0.1f);
-			if (IsShiftDown()) { speed *= 10.0f; }
-			else if (IsCtrlDown()) { speed *= 0.1f; }
+			if (Input::ShiftDown()) { speed *= 10.0f; }
+			else if (Input::CtrlDown()) { speed *= 0.1f; }
 
 			input.dragStartValue += static_cast<F64>(frameDx) * static_cast<F64>(speed);
 			const F64 newVal = input.dragStartValue;
@@ -359,8 +334,8 @@ void UI::ProcessTextInput(U32 id)
 
 	if (input.isFocused)
 	{
-		const bool shift = IsShiftDown();
-		const bool ctrl = IsCtrlDown();
+		const bool shift = Input::ShiftDown();
+		const bool ctrl = Input::CtrlDown();
 		bool unfocusedThisFrame = false;
 
 		if (Input::OnButtonDown(ButtonCode::Escape))
@@ -673,7 +648,7 @@ void UI::ProcessSlider(U32 id)
 
 F32 UI::GetTextWidth(const UIText& textComp)
 {
-	const String& displayText = ActiveDisplayText(textComp);
+	const String& displayText = textComp.DisplayText();
 	if (displayText.Empty() || !textComp.font) { return 0.0f; }
 
 	F32 currentLineWidth = 0.0f;
@@ -691,7 +666,7 @@ F32 UI::GetTextWidth(const UIText& textComp)
 			continue;
 		}
 
-		if (!IsPrintableAscii(c)) { continue; }
+		if (!UI::IsPrintableAscii(c)) { continue; }
 
 		U8 index = static_cast<U8>(c - 32);
 		F32 kern = (prev != 255) ? textComp.font->glyphs[prev - 32].kerning[index] : 0.0f;
@@ -716,7 +691,7 @@ F32 UI::GetTextWidthUpToIndex(const UIText& textComp, U32 stopIndex)
 	for (U32 i = 0; i < limit; ++i)
 	{
 		C c = textComp.text[i];
-		if (!IsPrintableAscii(c)) { continue; }
+		if (!UI::IsPrintableAscii(c)) { continue; }
 
 		U8 index = static_cast<U8>(c - 32);
 		F32 kern = (prev != 255) ? textComp.font->glyphs[prev - 32].kerning[index] : 0.0f;
@@ -739,7 +714,7 @@ U32 UI::CalculateCursorIndexFromMouse(const UIText& textComp, F32 localMouseX)
 	for (U32 i = 0; i < (U32)textComp.text.Length(); ++i)
 	{
 		C c = textComp.text[i];
-		if (!IsPrintableAscii(c)) { continue; }
+		if (!UI::IsPrintableAscii(c)) { continue; }
 
 		U8 index = static_cast<U8>(c - 32);
 		F32 kern = (prev != 255) ? textComp.font->glyphs[prev - 32].kerning[index] : 0.0f;
@@ -774,7 +749,7 @@ F32 UI::MeasureTextWidth(std::shared_ptr<Font> font, const String& text, F32 fon
 			continue;
 		}
 
-		if (!IsPrintableAscii(c)) { continue; }
+		if (!UI::IsPrintableAscii(c)) { continue; }
 
 		U8 index = static_cast<U8>(c - 32);
 		F32 kern = (prev != 255) ? font->glyphs[prev - 32].kerning[index] : 0.0f;
@@ -1263,7 +1238,44 @@ TabBarEntities UI::CreateTabBar(const UIRectDef& def, Entity parent, F32 tabBarH
 	return { root, tabStrip, contentArea };
 }
 
-Entity UI::AddTab(Entity tabBarRoot, const String& label, bool noSerialization)
+static void ReflowTabStrip(UITabBar& tabBar)
+{
+	U32 visibleCount = 0;
+	for (U32 i = 0; i < static_cast<U32>(tabBar.tabs.Size()); ++i)
+	{
+		if (!tabBar.tabs[i].hidden) { ++visibleCount; }
+	}
+	if (visibleCount == 0) { return; }
+
+	const bool useFixed = (tabBar.fixedTabWidth > 0.0f);
+	const F32 widthPct = 100.0f / static_cast<F32>(visibleCount);
+	U32 visIdx = 0;
+
+	for (U32 i = 0; i < static_cast<U32>(tabBar.tabs.Size()); ++i)
+	{
+		const UITabEntry& entry = tabBar.tabs[i];
+		const U32 btnId = entry.buttonEntity;
+		if (!Registry::IsAlive(btnId) || !Registry::HasComponent<UIRect>(btnId)) { continue; }
+
+		UI::SetHidden(Registry::GetEntity(btnId), entry.hidden);
+		if (entry.hidden) { continue; }
+
+		UIRect& r = Registry::GetComponent<UIRect>(btnId);
+		if (useFixed)
+		{
+			r.pos.x = UIValue(tabBar.fixedTabWidth * static_cast<F32>(visIdx));
+			r.size.x = UIValue(tabBar.fixedTabWidth);
+		}
+		else
+		{
+			r.pos.x = UIValue(widthPct * static_cast<F32>(visIdx), UIUnit::ParentWidth);
+			r.size.x = UIValue(widthPct, UIUnit::ParentWidth);
+		}
+		++visIdx;
+	}
+}
+
+Entity UI::AddTab(Entity tabBarRoot, const String& label, bool noSerialization, bool closeable, Function<void()> onClose)
 {
 	if (!tabBarRoot.Valid() || !Registry::IsAlive(tabBarRoot.Id()) || !Registry::HasComponent<UITabBar>(tabBarRoot.Id()))
 	{
@@ -1294,6 +1306,10 @@ Entity UI::AddTab(Entity tabBarRoot, const String& label, bool noSerialization)
 			if (child.Valid() && Registry::IsAlive(child.Id()) && Registry::HasComponent<UIText>(child.Id()))
 			{
 				Registry::GetComponent<UIText>(child.Id()).fontSize = 12_px;
+				if (closeable && Registry::HasComponent<UIRect>(child.Id()))
+				{
+					Registry::GetComponent<UIRect>(child.Id()).marginRight = 20_px;
+				}
 			}
 		}
 	}
@@ -1302,6 +1318,35 @@ Entity UI::AddTab(Entity tabBarRoot, const String& label, bool noSerialization)
 	UI::RegisterAction(tabBtn.interactable.onClickName, [tabBarRoot, tabIndex]() {
 		UI::SetActiveTab(tabBarRoot, tabIndex, true);
 	});
+
+	Entity closeBtnEntity{};
+	if (closeable)
+	{
+		const F32 closeSize = 16.0f;
+		const F32 closeY = Math::Max(2.0f, (tabBar.tabBarHeight - closeSize) * 0.5f);
+		Button closeBtn = CreateButton(
+			{ { UIValue(-(closeSize + 5.0f)), UIValue(closeY) }, { UIValue(closeSize), UIValue(closeSize) }, { 1.0f, 0.0f } },
+			"x", { 0.24f, 0.25f, 0.30f, 0.55f }, tabBtn.entity, true, noSerialization
+		);
+		closeBtn.entity.GetComponent<UIPanel>().cornerRadius = 3.0f;
+		if (Registry::GetSet<UIHierarchy>().Has(closeBtn.entity.Id()))
+		{
+			for (Entity child : Registry::GetComponent<UIHierarchy>(closeBtn.entity.Id()).children)
+			{
+				if (child.Valid() && Registry::IsAlive(child.Id()) && Registry::HasComponent<UIText>(child.Id()))
+				{
+					Registry::GetComponent<UIText>(child.Id()).fontSize = 10_px;
+					Registry::GetComponent<UIText>(child.Id()).color = { 0.72f, 0.74f, 0.80f, 1.0f };
+				}
+			}
+		}
+		closeBtn.interactable.onClickName = String(FORMAT, "ui_tab_close_", tabUid);
+		UI::RegisterAction(closeBtn.interactable.onClickName, [tabBarRoot, tabIndex, onClose = Move(onClose)]() {
+			UI::SetTabHidden(tabBarRoot, tabIndex, true);
+			if (onClose) { onClose(); }
+		});
+		closeBtnEntity = closeBtn.entity;
+	}
 
 	Entity indicator = CreatePanel(
 		{ { 0_px, -2_px }, { 100_pw, 2_px }, { 0.0f, 1.0f } },
@@ -1322,22 +1367,12 @@ Entity UI::AddTab(Entity tabBarRoot, const String& label, bool noSerialization)
 	entry.buttonEntity = tabBtn.entity.Id();
 	entry.indicatorEntity = indicator.Id();
 	entry.contentEntity = content.Id();
+	entry.closeButtonEntity = closeBtnEntity.Valid() ? closeBtnEntity.Id() : U32_MAX;
+	entry.closeable = closeable;
+	entry.hidden = false;
 	tabBar.tabs.Push(Move(entry));
 
-	// Evenly distribute all tab buttons across the tab strip
-	const F32 tabCount = static_cast<F32>(tabBar.tabs.Size());
-	const F32 widthPct = 100.0f / tabCount;
-	for (U32 i = 0; i < static_cast<U32>(tabBar.tabs.Size()); ++i)
-	{
-		const U32 btnId = tabBar.tabs[i].buttonEntity;
-		if (Registry::IsAlive(btnId) && Registry::HasComponent<UIRect>(btnId))
-		{
-			UIRect& r = Registry::GetComponent<UIRect>(btnId);
-			r.pos.x = UIValue(widthPct * static_cast<F32>(i), UIUnit::ParentWidth);
-			r.size.x = UIValue(widthPct, UIUnit::ParentWidth);
-		}
-	}
-
+	ReflowTabStrip(tabBar);
 	SetActiveTab(tabBarRoot, tabBar.activeTab, false);
 	return content;
 }
@@ -1358,7 +1393,7 @@ void UI::SetActiveTab(Entity tabBarRoot, I32 tabIndex, bool triggerCallback)
 
 	for (I32 i = 0; i < static_cast<I32>(tabBar.tabs.Size()); ++i)
 	{
-		const bool isActive = (i == clamped);
+		const bool isActive = (i == clamped) && !tabBar.tabs[i].hidden;
 		const UITabEntry& entry = tabBar.tabs[i];
 
 		if (Registry::IsAlive(entry.buttonEntity) && Registry::HasComponent<UIPanel>(entry.buttonEntity))
@@ -1407,7 +1442,69 @@ I32 UI::GetActiveTab(Entity tabBarRoot)
 	return Registry::GetComponent<UITabBar>(tabBarRoot.Id()).activeTab;
 }
 
-void UI::SetTextInputText(Entity inputEntity, const String& text)
+void UI::SetTabHidden(Entity tabBarRoot, I32 tabIndex, bool hidden)
+{
+	if (!tabBarRoot.Valid() || !Registry::IsAlive(tabBarRoot.Id()) || !Registry::HasComponent<UITabBar>(tabBarRoot.Id()))
+	{
+		return;
+	}
+	UITabBar& tabBar = Registry::GetComponent<UITabBar>(tabBarRoot.Id());
+	if (tabIndex < 0 || tabIndex >= static_cast<I32>(tabBar.tabs.Size())) { return; }
+
+	tabBar.tabs[tabIndex].hidden = hidden;
+	ReflowTabStrip(tabBar);
+
+	if (hidden && tabBar.activeTab == tabIndex)
+	{
+		I32 fallback = 0;
+		for (I32 i = 0; i < static_cast<I32>(tabBar.tabs.Size()); ++i)
+		{
+			if (!tabBar.tabs[i].hidden) { fallback = i; break; }
+		}
+		SetActiveTab(tabBarRoot, fallback, true);
+	}
+	else if (hidden && Registry::IsAlive(tabBar.tabs[tabIndex].contentEntity))
+	{
+		SetHidden(Registry::GetEntity(tabBar.tabs[tabIndex].contentEntity), true);
+	}
+}
+
+bool UI::IsTabHidden(Entity tabBarRoot, I32 tabIndex)
+{
+	if (!tabBarRoot.Valid() || !Registry::IsAlive(tabBarRoot.Id()) || !Registry::HasComponent<UITabBar>(tabBarRoot.Id()))
+	{
+		return true;
+	}
+	const UITabBar& tabBar = Registry::GetComponent<UITabBar>(tabBarRoot.Id());
+	if (tabIndex < 0 || tabIndex >= static_cast<I32>(tabBar.tabs.Size())) { return true; }
+	return tabBar.tabs[tabIndex].hidden;
+}
+
+void UI::SetTabLabel(Entity tabBarRoot, I32 tabIndex, const String& label)
+{
+	if (!tabBarRoot.Valid() || !Registry::IsAlive(tabBarRoot.Id()) || !Registry::HasComponent<UITabBar>(tabBarRoot.Id()))
+	{
+		return;
+	}
+	UITabBar& tabBar = Registry::GetComponent<UITabBar>(tabBarRoot.Id());
+	if (tabIndex < 0 || tabIndex >= static_cast<I32>(tabBar.tabs.Size())) { return; }
+	tabBar.tabs[tabIndex].label = label;
+
+	const U32 btnId = tabBar.tabs[tabIndex].buttonEntity;
+	if (Registry::IsAlive(btnId) && Registry::GetSet<UIHierarchy>().Has(btnId))
+	{
+		for (Entity child : Registry::GetComponent<UIHierarchy>(btnId).children)
+		{
+			if (child.Valid() && Registry::IsAlive(child.Id()) && Registry::HasComponent<UIText>(child.Id()))
+			{
+				Registry::GetComponent<UIText>(child.Id()).text = label;
+				break;
+			}
+		}
+	}
+}
+
+void UI::SetTextInputText(Entity inputEntity, const String& text, const String& hint)
 {
 	if (!inputEntity.Valid() || !Registry::IsAlive(inputEntity.Id()) || !Registry::HasComponent<UITextInput>(inputEntity.Id()))
 	{
@@ -1415,6 +1512,7 @@ void UI::SetTextInputText(Entity inputEntity, const String& text)
 	}
 
 	UITextInput& input = Registry::GetComponent<UITextInput>(inputEntity.Id());
+	if (!hint.Empty()) { input.hintText = hint; }
 	input.text = text;
 	input.caretIndex = (U32)text.Length();
 	input.selectionAnchor = input.caretIndex;

@@ -1,4 +1,5 @@
 #include "UI.hpp"
+#include "UILanguage.hpp"
 
 #include "Nihility.hpp"
 #include "Platform/Platform.hpp"
@@ -6,7 +7,7 @@
 #include "Platform/Input.hpp"
 #include "Core/Time.hpp"
 #include "Core/Settings.hpp"
-#include "Core/DevConsole.hpp"
+#include "Systems/DevConsole.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Resources/Font.hpp"
 #include "Rendering/VulkanInclude.hpp"
@@ -14,6 +15,9 @@
 #include "enkiTS/TaskScheduler.h"
 
 #include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 void UIText::Deserialize(DataReader& reader)
 {
@@ -62,6 +66,8 @@ U32 UI::panelBufferCapacity[MaxFramesInFlight] = {};
 U32 UI::textBufferCapacity[MaxFramesInFlight] = {};
 
 U32 UI::currentGlobalZ = 100;
+U32 UI::currentOverlayZ = 100000;
+U64 UI::nextAutoActionId = 1;
 
 Shader UI::uiShader;
 Buffer UI::uiVertexBuffers[MaxFramesInFlight];
@@ -118,6 +124,7 @@ bool UI::Initialize()
 	Registry::RegisterComponent<UITextInput>();
 	Registry::RegisterComponent<UICheckbox>();
 	Registry::RegisterComponent<UISlider>();
+	Registry::RegisterComponent<UIColorPicker>();
 	Registry::RegisterComponent<UILayoutGroup>();
 	Registry::RegisterComponent<UICollapsibleSection>();
 	Registry::RegisterComponent<UITabBar>();
@@ -182,34 +189,34 @@ void UI::EnsureTextBufferCapacity(U32 frame, U32 requiredChars)
 	textBufferCapacity[frame] = newCapacity;
 }
 
-namespace
+enum class UIBindingKind : U8
 {
-	enum class UIBindingKind : U8
-	{
-		Checkbox = 0,
-		Slider,
-		Text,
-		PanelColor,
-		Hidden
-	};
+	Checkbox = 0,
+	Slider,
+	Text,
+	PanelColor,
+	ColorPicker,
+	Hidden
+};
 
-	struct UIBinding
-	{
-		U32 entityId = U32_MAX;
-		UIBindingKind kind = UIBindingKind::Checkbox;
-		bool isProjectScoped = false;
-		Function<bool()> boolGetter;
-		Function<F32()> floatGetter;
-		Function<String()> textGetter;
-		Function<Color()> colorGetter;
-	};
+struct UIBinding
+{
+	U32 entityId = U32_MAX;
+	UIBindingKind kind = UIBindingKind::Checkbox;
+	bool isProjectScoped = false;
+	Function<bool()> boolGetter;
+	Function<F32()> floatGetter;
+	Function<String()> textGetter;
+	Function<Color()> colorGetter;
+};
 
-	Vector<UIBinding> gUIBindings;
-}
+static Vector<UIBinding> gUIBindings;
 
 void UI::Shutdown()
 {
 	Logger::Trace("Shutting Down UI System...");
+	CloseColorPickerPopup();
+	UILayout::ClearLayoutComponents();
 
 	for (U32 i = 0; i < MaxFramesInFlight; ++i)
 	{
@@ -302,6 +309,26 @@ void UI::BindPanelColor(Entity panelEntity, Function<Color()> getter, bool isPro
 	UIBinding b{};
 	b.entityId = panelEntity.Id();
 	b.kind = UIBindingKind::PanelColor;
+	b.isProjectScoped = isProjectScoped;
+	b.colorGetter = Move(getter);
+	gUIBindings.Push(Move(b));
+}
+
+void UI::BindColorPicker(Entity pickerEntity, Function<Color()> getter, bool isProjectScoped)
+{
+	if (!pickerEntity.Valid() || !getter) { return; }
+	for (UIBinding& b : gUIBindings)
+	{
+		if (b.entityId == pickerEntity.Id() && b.kind == UIBindingKind::ColorPicker)
+		{
+			b.colorGetter = Move(getter);
+			b.isProjectScoped = isProjectScoped;
+			return;
+		}
+	}
+	UIBinding b{};
+	b.entityId = pickerEntity.Id();
+	b.kind = UIBindingKind::ColorPicker;
 	b.isProjectScoped = isProjectScoped;
 	b.colorGetter = Move(getter);
 	gUIBindings.Push(Move(b));
@@ -407,6 +434,18 @@ void UI::SyncBindingsAndWidgets()
 				}
 			}
 			break;
+		case UIBindingKind::ColorPicker:
+			if (b.colorGetter && Registry::HasComponent<UIColorPicker>(b.entityId))
+			{
+				const Color nextColor = b.colorGetter();
+				const Color curColor = Registry::GetComponent<UIColorPicker>(b.entityId).color;
+				if (curColor.r != nextColor.r || curColor.g != nextColor.g ||
+					curColor.b != nextColor.b || curColor.a != nextColor.a)
+				{
+					SetColorPickerColorById(b.entityId, nextColor, false);
+				}
+			}
+			break;
 		case UIBindingKind::Hidden:
 			if (b.boolGetter)
 			{
@@ -440,6 +479,10 @@ void UI::SyncBindingsAndWidgets()
 void UI::Update()
 {
 	{
+		NH_PROFILE_CPU_SCOPE("UI::SyncLayoutComponents", ProfilerColors::Amethyst);
+		UILayout::SyncLayoutComponents();
+	}
+	{
 		NH_PROFILE_CPU_SCOPE("UI::ResolveUnits", ProfilerColors::Carrot);
 		ResolveUnits();
 	}
@@ -462,42 +505,39 @@ void UI::Update()
 }
 
 
-namespace
+static void UpdateWindowZRecursive(U32 id, U32& baseZ)
 {
-	void UpdateWindowZRecursive(U32 id, U32& baseZ)
+	if (Registry::HasComponent<UIRect>(id))
 	{
-		if (Registry::HasComponent<UIRect>(id))
-		{
-			Registry::GetComponent<UIRect>(id).zIndex = baseZ++;
-		}
+		Registry::GetComponent<UIRect>(id).zIndex = baseZ++;
+	}
 
-		if (Registry::GetSet<UIHierarchy>().Has(id))
+	if (Registry::GetSet<UIHierarchy>().Has(id))
+	{
+		for (Entity child : Registry::GetComponent<UIHierarchy>(id).children)
 		{
-			for (Entity child : Registry::GetComponent<UIHierarchy>(id).children)
+			if (child.Valid() && Registry::IsAlive(child.Id()))
 			{
-				if (child.Valid() && Registry::IsAlive(child.Id()))
-				{
-					UpdateWindowZRecursive(child.Id(), baseZ);
-				}
+				UpdateWindowZRecursive(child.Id(), baseZ);
 			}
 		}
 	}
+}
 
-	void AssignZOrderRecursive(SparseSet<UIHierarchy>& hierarchySet, U32 id, U32 z)
+static void AssignZOrderRecursive(SparseSet<UIHierarchy>& hierarchySet, U32 id, U32 z)
+{
+	if (Registry::HasComponent<UIRect>(id))
 	{
-		if (Registry::HasComponent<UIRect>(id))
-		{
-			Registry::GetComponent<UIRect>(id).zIndex = z;
-		}
+		Registry::GetComponent<UIRect>(id).zIndex = z;
+	}
 
-		if (hierarchySet.Has(id))
+	if (hierarchySet.Has(id))
+	{
+		for (Entity child : hierarchySet.Get(id).children)
 		{
-			for (Entity child : hierarchySet.Get(id).children)
+			if (child.Valid() && Registry::IsAlive(child.Id()))
 			{
-				if (child.Valid() && Registry::IsAlive(child.Id()))
-				{
-					AssignZOrderRecursive(hierarchySet, child.Id(), z + 1);
-				}
+				AssignZOrderRecursive(hierarchySet, child.Id(), z + 1);
 			}
 		}
 	}
@@ -508,6 +548,167 @@ void UI::BringWindowToFront(U32 windowId)
 	currentGlobalZ += 100;
 	U32 baseZ = currentGlobalZ;
 	UpdateWindowZRecursive(windowId, baseZ);
+	currentGlobalZ = baseZ;
+}
+
+void UI::BringOverlayToFront(U32 rootId)
+{
+	currentOverlayZ = Math::Max(currentOverlayZ + 100u, currentGlobalZ + 100000u);
+	U32 baseZ = currentOverlayZ;
+	UpdateWindowZRecursive(rootId, baseZ);
+	currentOverlayZ = baseZ;
+	if (currentOverlayZ > 1000000000u) { currentOverlayZ = Math::Max(100000u, currentGlobalZ + 100000u); }
+}
+
+String UI::GenerateActionName(StringView prefix)
+{
+	return String(FORMAT, prefix, "_", nextAutoActionId++);
+}
+
+void UI::SetHidden(Entity entity, bool hidden)
+{
+	if (!entity.Valid() || !Registry::IsAlive(entity.Id())) { return; }
+	const bool has = Registry::HasComponent<UIHidden>(entity.Id());
+	if (hidden && !has) { Registry::AddComponent<UIHidden>(entity.Id()); }
+	if (!hidden && has) { Registry::RemoveComponent<UIHidden>(entity.Id()); }
+}
+
+void UI::SetBorder(Entity entity, F32 thickness, const Color& color, F32 radius)
+{
+	if (!entity.Valid() || !Registry::IsAlive(entity.Id()) || !Registry::HasComponent<UIPanel>(entity.Id())) { return; }
+	UIPanel& panel = Registry::GetComponent<UIPanel>(entity.Id());
+	panel.borderThickness = thickness;
+	panel.borderColor = color;
+	if (radius >= 0.0f) { panel.cornerRadius = radius; }
+}
+
+void UI::SetRectPixels(Entity entity, F32 x, F32 y, F32 w, F32 h)
+{
+	if (!entity.Valid() || !Registry::IsAlive(entity.Id()) || !Registry::HasComponent<UIRect>(entity.Id())) { return; }
+	UIRect& r = Registry::GetComponent<UIRect>(entity.Id());
+	r.pos = { UIValue(x), UIValue(y) };
+	r.size = { UIValue(Math::Max(0.0f, w)), UIValue(Math::Max(0.0f, h)) };
+}
+
+void UI::SetButtonColor(Entity btnEntity, const Color& bgColor)
+{
+	if (!btnEntity.Valid() || !Registry::IsAlive(btnEntity.Id())) { return; }
+	if (Registry::HasComponent<UIPanel>(btnEntity.Id()))
+	{
+		Registry::GetComponent<UIPanel>(btnEntity.Id()).color = bgColor;
+	}
+	if (Registry::GetSet<UIHierarchy>().Has(btnEntity.Id()))
+	{
+		const Color contrast = bgColor.GetContrastTextColor();
+		for (Entity child : Registry::GetComponent<UIHierarchy>(btnEntity.Id()).children)
+		{
+			if (child.Valid() && Registry::IsAlive(child.Id()) && Registry::HasComponent<UIText>(child.Id()))
+			{
+				Registry::GetComponent<UIText>(child.Id()).color = contrast;
+			}
+		}
+	}
+}
+
+void UI::SetCheckboxVisual(Entity cbEntity, bool checked)
+{
+	if (!cbEntity.Valid() || !Registry::IsAlive(cbEntity.Id()) || !Registry::HasComponent<UICheckbox>(cbEntity.Id())) { return; }
+	UICheckbox& cb = Registry::GetComponent<UICheckbox>(cbEntity.Id());
+	cb.checked = checked;
+	if (Registry::HasComponent<UIPanel>(cbEntity.Id()))
+	{
+		Registry::GetComponent<UIPanel>(cbEntity.Id()).color = checked ? cb.checkedColor : cb.uncheckedColor;
+	}
+	if (cb.checkMarkEntity != U32_MAX && Registry::IsAlive(cb.checkMarkEntity) && Registry::HasComponent<UIPanel>(cb.checkMarkEntity))
+	{
+		Registry::GetComponent<UIPanel>(cb.checkMarkEntity).color.a = checked ? 1.0f : 0.0f;
+	}
+}
+
+void UI::MarkNoSerialization(Entity root, bool markAsEditorElement)
+{
+	if (!root.Valid() || !Registry::IsAlive(root.Id())) { return; }
+	if (!Registry::HasComponent<NoSerialization>(root.Id()))
+	{
+		Registry::AddComponent<NoSerialization>(root.Id());
+	}
+	if (markAsEditorElement && !Registry::HasComponent<UIEditorElement>(root.Id()))
+	{
+		Registry::AddComponent<UIEditorElement>(root.Id());
+	}
+	if (Registry::GetSet<UIHierarchy>().Has(root.Id()))
+	{
+		for (Entity child : Registry::GetComponent<UIHierarchy>(root.Id()).children)
+		{
+			MarkNoSerialization(child, markAsEditorElement);
+		}
+	}
+}
+
+bool UI::IsPointInEntity(Entity entity, const Vector2& point, bool respectScissor)
+{
+	if (!entity.Valid() || !Registry::IsAlive(entity.Id()) || !Registry::HasComponent<UIRect>(entity.Id())) { return false; }
+	const UIRect& rect = Registry::GetComponent<UIRect>(entity.Id());
+	if (rect.cascadedHidden || rect.resolvedSize.x <= 0.0f || rect.resolvedSize.y <= 0.0f) { return false; }
+	if (respectScissor)
+	{
+		const Scissor sc = GetAbsoluteScissor(entity.Id());
+		if (point.x < sc.offset.x || point.x > sc.offset.x + sc.extent.x ||
+			point.y < sc.offset.y || point.y > sc.offset.y + sc.extent.y)
+		{
+			return false;
+		}
+	}
+	const Vector2 pos = GetAbsoluteUIPosition(entity.Id());
+	return point.x >= pos.x && point.x <= (pos.x + rect.resolvedSize.x) &&
+		point.y >= pos.y && point.y <= (pos.y + rect.resolvedSize.y);
+}
+
+bool UI::PointInRect(const Vector2& point, const Vector2& pos, const Vector2& size)
+{
+	return point.x >= pos.x && point.x <= (pos.x + size.x) &&
+		point.y >= pos.y && point.y <= (pos.y + size.y);
+}
+
+String UI::FormatFloat(F32 value, I32 decimals)
+{
+	if (std::abs(value) < 1e-5f) { value = 0.0f; }
+	char buf[64]{};
+	if (decimals <= 0) { std::snprintf(buf, sizeof(buf), "%.0f", value); }
+	else if (decimals == 1) { std::snprintf(buf, sizeof(buf), "%.1f", value); }
+	else if (decimals == 2) { std::snprintf(buf, sizeof(buf), "%.2f", value); }
+	else { std::snprintf(buf, sizeof(buf), "%.3f", value); }
+	return String(buf);
+}
+
+bool UI::TryParseFloat(StringView text, F32& outValue)
+{
+	if (text.Empty() || text == "-" || text == "." || text == "-.") { return false; }
+	String tmp(text);
+	char* end = nullptr;
+	const F32 v = std::strtof(tmp.CStr(), &end);
+	if (end == tmp.CStr()) { return false; }
+	outValue = v;
+	return true;
+}
+
+Entity UI::CreateLabel(const UIRectDef& def, const String& text, F32 fontSize, const Color& color, Entity parent, bool center, bool vCenter, bool noSerialization)
+{
+	Entity lbl = CreateText(def, text, UIValue(fontSize), false, center, color, parent);
+	if (noSerialization) { lbl.AddComponent<NoSerialization>(); }
+	UIText& t = lbl.GetComponent<UIText>();
+	t.verticalCenter = vCenter;
+	if (center) { t.alignment = TextAlignment::Center; }
+	lbl.AddComponent<UIIgnoreHitTest>();
+	return lbl;
+}
+
+Entity UI::CreateDivider(const UIRectDef& def, const Color& color, Entity parent, bool noSerialization)
+{
+	Entity line = CreatePanel(def, color, parent);
+	if (noSerialization) { line.AddComponent<NoSerialization>(); }
+	line.AddComponent<UIIgnoreHitTest>();
+	return line;
 }
 
 void UI::RegisterAction(const String& name, Function<void()> callback)
@@ -772,6 +973,14 @@ void UI::UnregisterUnusedActions(Hashset<String>& candidateNames)
 		if (candidateNames.Empty()) { return; }
 	}
 
+	ComponentView<UIColorPicker> colorView = Registry::View<UIColorPicker>();
+	for (U32 i = 0; i < colorView.Size(); ++i)
+	{
+		UIColorPicker& cp = Registry::GetComponent<UIColorPicker>(colorView.GetEntity(i));
+		if (!cp.onColorChangedName.Empty()) { candidateNames.Remove(cp.onColorChangedName); }
+		if (candidateNames.Empty()) { return; }
+	}
+
 	ComponentView<UICollapsibleSection> secView = Registry::View<UICollapsibleSection>();
 	for (U32 i = 0; i < secView.Size(); ++i)
 	{
@@ -874,6 +1083,11 @@ void UI::DestroyChildren(Entity parent)
 			{
 				const UISlider& sl = Registry::GetComponent<UISlider>(id);
 				if (!sl.onValueChangedName.Empty()) { candidateActions.Insert(sl.onValueChangedName); }
+			}
+			if (Registry::HasComponent<UIColorPicker>(id))
+			{
+				const UIColorPicker& cp = Registry::GetComponent<UIColorPicker>(id);
+				if (!cp.onColorChangedName.Empty()) { candidateActions.Insert(cp.onColorChangedName); }
 			}
 			if (Registry::HasComponent<UICollapsibleSection>(id))
 			{

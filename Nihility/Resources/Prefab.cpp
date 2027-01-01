@@ -14,77 +14,64 @@
 
 Hashmap<AssetId, std::shared_ptr<Prefab>> PrefabManager::prefabs{};
 
-namespace
+static constexpr U32 PrefabBinaryMagic = 0x4650484Eu; // 'N','H','P','F' little-endian
+static constexpr U32 PrefabBinaryVersion = 1;
+
+
+static String FormatFloat(F32 v)
 {
-	constexpr U32 PrefabBinaryMagic = 0x4650484Eu; // 'N','H','P','F' little-endian
-	constexpr U32 PrefabBinaryVersion = 1;
+	if (std::abs(v) < 1e-6f) { v = 0.0f; }
+	char buf[64]{};
+	std::snprintf(buf, sizeof(buf), "%.4g", (double)v);
+	return String(buf);
+}
 
-	String CleanAssetKey(StringView virtualPath)
+static bool ParseVec2(StringView text, Vector2& outVec)
+{
+	U64 comma = text.Find(',');
+	if (comma == StringView::Npos) { return false; }
+	String a(text.SubString(0, comma).Trim());
+	String b(text.SubString(comma + 1).Trim());
+	if (a.Empty() || b.Empty()) { return false; }
+	outVec.x = std::strtof(a.CStr(), nullptr);
+	outVec.y = std::strtof(b.CStr(), nullptr);
+	return true;
+}
+
+static String BytesToHex(const U8* data, U64 size)
+{
+	static constexpr char Hex[] = "0123456789ABCDEF";
+	String out;
+	out.Reserve(size * 2);
+	for (U64 i = 0; i < size; ++i)
 	{
-		StringView key = virtualPath;
-		if (key.StartsWith("assets://")) { key = key.SubString(9); }
-		while (!key.Empty() && (key.Front() == '/' || key.Front() == '\\'))
-		{
-			key = key.SubString(1);
-		}
-		return Path(key).Normalize().GenericString();
+		out.Push(Hex[(data[i] >> 4) & 0xF]);
+		out.Push(Hex[data[i] & 0xF]);
 	}
+	return out;
+}
 
-	String FormatFloat(F32 v)
+static bool HexToBytes(StringView hex, Vector<U8>& outBytes)
+{
+	outBytes.Clear();
+	if (hex.Size() % 2 != 0) { return false; }
+	outBytes.Reserve(hex.Size() / 2);
+
+	auto Nibble = [](char c) -> I32 {
+		if (c >= '0' && c <= '9') { return c - '0'; }
+		if (c >= 'a' && c <= 'f') { return 10 + (c - 'a'); }
+		if (c >= 'A' && c <= 'F') { return 10 + (c - 'A'); }
+		return -1;
+	};
+
+	for (U64 i = 0; i < hex.Size(); i += 2)
 	{
-		if (std::abs(v) < 1e-6f) { v = 0.0f; }
-		char buf[64]{};
-		std::snprintf(buf, sizeof(buf), "%.4g", (double)v);
-		return String(buf);
+		I32 hi = Nibble(hex[i]);
+		I32 lo = Nibble(hex[i + 1]);
+		if (hi < 0 || lo < 0) { return false; }
+		outBytes.Push(static_cast<U8>((hi << 4) | lo));
 	}
-
-	bool ParseVec2(StringView text, Vector2& outVec)
-	{
-		U64 comma = text.Find(',');
-		if (comma == StringView::Npos) { return false; }
-		String a(text.SubString(0, comma).Trim());
-		String b(text.SubString(comma + 1).Trim());
-		if (a.Empty() || b.Empty()) { return false; }
-		outVec.x = std::strtof(a.CStr(), nullptr);
-		outVec.y = std::strtof(b.CStr(), nullptr);
-		return true;
-	}
-
-	String BytesToHex(const U8* data, U64 size)
-	{
-		static constexpr char Hex[] = "0123456789ABCDEF";
-		String out;
-		out.Reserve(size * 2);
-		for (U64 i = 0; i < size; ++i)
-		{
-			out.Push(Hex[(data[i] >> 4) & 0xF]);
-			out.Push(Hex[data[i] & 0xF]);
-		}
-		return out;
-	}
-
-	bool HexToBytes(StringView hex, Vector<U8>& outBytes)
-	{
-		outBytes.Clear();
-		if (hex.Size() % 2 != 0) { return false; }
-		outBytes.Reserve(hex.Size() / 2);
-
-		auto Nibble = [](char c) -> I32 {
-			if (c >= '0' && c <= '9') { return c - '0'; }
-			if (c >= 'a' && c <= 'f') { return 10 + (c - 'a'); }
-			if (c >= 'A' && c <= 'F') { return 10 + (c - 'A'); }
-			return -1;
-		};
-
-		for (U64 i = 0; i < hex.Size(); i += 2)
-		{
-			I32 hi = Nibble(hex[i]);
-			I32 lo = Nibble(hex[i + 1]);
-			if (hi < 0 || lo < 0) { return false; }
-			outBytes.Push(static_cast<U8>((hi << 4) | lo));
-		}
-		return true;
-	}
+	return true;
 }
 
 PrefabComponentData* Prefab::FindComponent(StringView componentName)
@@ -505,7 +492,7 @@ std::shared_ptr<Prefab> PrefabManager::Load(StringView virtualPath)
 {
 	if (virtualPath.Empty()) { return nullptr; }
 
-	String key = CleanAssetKey(virtualPath);
+	String key = AssetRegistry::CleanAssetKey(virtualPath);
 	AssetId id = HashAssetKey(key);
 
 	if (std::shared_ptr<Prefab> cached = Get(id)) { return cached; }
@@ -589,7 +576,7 @@ bool PrefabManager::Save(const Prefab& prefab, StringView virtualPath)
 
 	AssetRegistry::RegisterFile(virtualPath);
 
-	String key = CleanAssetKey(virtualPath);
+	String key = AssetRegistry::CleanAssetKey(virtualPath);
 	AssetId id = HashAssetKey(key);
 
 	std::shared_ptr<Prefab> stored = std::make_shared<Prefab>(prefab);
@@ -1034,7 +1021,7 @@ bool PrefabManager::CreatePrefabFromEntity(U32 entityId, const String& prefabNam
 
 	if (!Save(prefab, virtualPath)) { return false; }
 
-	String key = CleanAssetKey(virtualPath);
+	String key = AssetRegistry::CleanAssetKey(virtualPath);
 	AssetId id = HashAssetKey(key);
 
 	if (linkSourceEntity)

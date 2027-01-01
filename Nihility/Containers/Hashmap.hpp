@@ -2,7 +2,7 @@
 
 #include "Defines.hpp"
 #include "Platform/Memory.hpp"
-#include "Containers/Hash.hpp"
+#include "Math/Hashing.hpp"
 
 #include <initializer_list>
 #include <new>
@@ -195,7 +195,7 @@ public:
 
 	template <class Self, class LookupKey>
 	NH_NODISCARD auto* Get(this Self&& self, const LookupKey& key) noexcept
-		requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>
+		requires TransparentLookupKey<LookupKey, Key, HasherType>
 	{
 		using RetVal = Conditional<IsConst<RemoveReference<Self>>, const Value, Value>;
 		if (self.size == 0) { return static_cast<RetVal*>(nullptr); }
@@ -211,7 +211,7 @@ public:
 
 	template <class LookupKey>
 	NH_NODISCARD bool Contains(const LookupKey& key) const noexcept
-		requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>;
+		requires TransparentLookupKey<LookupKey, Key, HasherType>;
 
 	/// <summary>
 	/// Returns a pointer to the value for key, default-inserting if absent
@@ -236,7 +236,7 @@ public:
 
 	template <class LookupKey>
 	NH_NODISCARD U64 GetHandle(const LookupKey& key) const noexcept
-		requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>;
+		requires TransparentLookupKey<LookupKey, Key, HasherType>;
 
 	/// <summary>
 	/// Obtains a pointer to the value at handle, or nullptr if handle is invalid/empty
@@ -256,7 +256,7 @@ public:
 
 	template <class LookupKey>
 	bool Remove(const LookupKey& key) noexcept
-		requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>;
+		requires TransparentLookupKey<LookupKey, Key, HasherType>;
 
 	/// <summary>
 	/// Removes the entry at bucket handle. Returns true if an entry was removed.
@@ -788,7 +788,7 @@ inline bool Hashmap<Key, Value, HasherType>::Contains(const Key& key) const noex
 template <class Key, class Value, class HasherType>
 template <class LookupKey>
 inline bool Hashmap<Key, Value, HasherType>::Contains(const LookupKey& key) const noexcept
-	requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>
+	requires TransparentLookupKey<LookupKey, Key, HasherType>
 {
 	return FindSlot(key, NormalizeHash(hasher(key))) != U64_MAX;
 }
@@ -837,7 +837,7 @@ inline U64 Hashmap<Key, Value, HasherType>::GetHandle(const Key& key) const noex
 template <class Key, class Value, class HasherType>
 template <class LookupKey>
 inline U64 Hashmap<Key, Value, HasherType>::GetHandle(const LookupKey& key) const noexcept
-	requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>
+	requires TransparentLookupKey<LookupKey, Key, HasherType>
 {
 	return FindSlot(key, NormalizeHash(hasher(key)));
 }
@@ -855,7 +855,7 @@ inline bool Hashmap<Key, Value, HasherType>::Remove(const Key& key) noexcept
 template <class Key, class Value, class HasherType>
 template <class LookupKey>
 inline bool Hashmap<Key, Value, HasherType>::Remove(const LookupKey& key) noexcept
-	requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>
+	requires TransparentLookupKey<LookupKey, Key, HasherType>
 {
 	U64 slot = FindSlot(key, NormalizeHash(hasher(key)));
 	if (slot == U64_MAX) { return false; }

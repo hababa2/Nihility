@@ -21,192 +21,140 @@
 #include <algorithm>
 
 Entity Editor::assetBrowserPanel{};
-Entity Editor::assetBrowserHeader{};
-Entity Editor::assetBrowserBody{};
-Entity Editor::assetBrowserFilterBar{};
-Entity Editor::assetBrowserSearchInput{};
-Vector<std::pair<AssetType, Entity>> Editor::assetBrowserFilterButtons{};
-String Editor::assetBrowserSearchQuery{};
-AssetType Editor::assetBrowserTypeFilter = AssetType::Unknown;
-ScrollAreaEntities Editor::assetBrowserTreeScroll{};
-ScrollAreaEntities Editor::assetBrowserGridScroll{};
 bool Editor::assetBrowserCollapsed = false;
 bool Editor::assetBrowserDirty = true;
-bool Editor::assetBrowserCreatingFolder = false;
-String Editor::assetBrowserCurrentDir{};
-F32 Editor::savedAssetTreeScrollY = 0.0f;
-F32 Editor::savedAssetGridScrollY = 0.0f;
 F32 Editor::lastAssetBrowserWidth = 0.0f;
-Vector<std::pair<AssetEntry, Entity>> Editor::assetBrowserItemCards{};
-Vector<std::pair<String, Entity>> Editor::assetBrowserFolderTargets{};
-Vector<Editor::AssetDropTarget> Editor::assetDropTargets{};
-bool Editor::assetDragPressed = false;
-bool Editor::assetDragActive = false;
-Vector2 Editor::assetDragStartPos{ 0.0f, 0.0f };
-AssetEntry Editor::assetDragEntry{};
-Entity Editor::assetDragGhostPanel{};
-Entity Editor::assetDragGhostLabel{};
-Vector<std::shared_ptr<Texture>> Editor::assetBrowserThumbRefs{};
 
-namespace
+using namespace EditorTheme;
+
+static bool assetBrowserCreatingFolder = false;
+static String assetBrowserCurrentDir{};
+static Vector<std::pair<AssetEntry, Entity>> assetBrowserItemCards{};
+static Vector<std::pair<String, Entity>> assetBrowserFolderTargets{};
+static bool assetDragPressed = false;
+static bool assetDragActive = false;
+static Entity assetDragGhostPanel{};
+static Vector<std::shared_ptr<Texture>> assetBrowserThumbRefs{};
+
+static Entity assetBrowserHeader{};
+static Entity assetBrowserBody{};
+static Entity assetBrowserFilterBar{};
+static Entity assetBrowserSearchInput{};
+static Vector<std::pair<AssetType, Entity>> assetBrowserFilterButtons{};
+static String assetBrowserSearchQuery{};
+static AssetType assetBrowserTypeFilter = AssetType::Unknown;
+static ScrollAreaEntities assetBrowserTreeScroll{};
+static ScrollAreaEntities assetBrowserGridScroll{};
+static F32 savedAssetTreeScrollY = 0.0f;
+static F32 savedAssetGridScrollY = 0.0f;
+static Vector<Editor::AssetDropTarget> assetDropTargets{};
+static Vector2 assetDragStartPos{ 0.0f, 0.0f };
+static AssetEntry assetDragEntry{};
+static Entity assetDragGhostLabel{};
+
+
+static constexpr F32 AssetHeaderH = 28.0f;
+static constexpr F32 AssetFilterBarH = 28.0f;
+static constexpr F32 AssetTreeW = 164.0f;
+
+static bool ContainsCaseInsensitive(StringView haystack, StringView needle)
 {
-	using namespace EditorTheme;
-
-	constexpr F32 AssetHeaderH = 28.0f;
-	constexpr F32 AssetFilterBarH = 28.0f;
-	constexpr F32 AssetTreeW = 164.0f;
-
-	bool ContainsCaseInsensitive(StringView haystack, StringView needle)
+	if (needle.Empty()) { return true; }
+	if (haystack.Size() < needle.Size()) { return false; }
+	auto ToLow = [](char c) -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
+	for (U64 i = 0; i + needle.Size() <= haystack.Size(); ++i)
 	{
-		if (needle.Empty()) { return true; }
-		if (haystack.Size() < needle.Size()) { return false; }
-		auto ToLow = [](char c) -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
-		for (U64 i = 0; i + needle.Size() <= haystack.Size(); ++i)
+		bool ok = true;
+		for (U64 j = 0; j < needle.Size(); ++j)
 		{
-			bool ok = true;
-			for (U64 j = 0; j < needle.Size(); ++j)
-			{
-				if (ToLow(haystack[i + j]) != ToLow(needle[j])) { ok = false; break; }
-			}
-			if (ok) { return true; }
+			if (ToLow(haystack[i + j]) != ToLow(needle[j])) { ok = false; break; }
 		}
-		return false;
+		if (ok) { return true; }
 	}
+	return false;
+}
 
-	AssetId gLastClickedAssetId = InvalidAssetId;
-	F64 gLastClickedAssetTime = 0.0;
-	Entity gHoveredDropHighlightEntity{};
+static AssetId gLastClickedAssetId = InvalidAssetId;
+static F64 gLastClickedAssetTime = 0.0;
+static Entity gHoveredDropHighlightEntity{};
 
-	String NormalizeRelDir(StringView dir)
+static String NormalizeRelDir(StringView dir)
+{
+	String out(dir);
+	for (U64 i = 0; i < out.Size(); ++i)
 	{
-		String out(dir);
-		for (U64 i = 0; i < out.Size(); ++i)
+		if (out[i] == '\\') { out[i] = '/'; }
+	}
+	while (!out.Empty() && out.Front() == '/') { out.Erase(0, 1); }
+	while (!out.Empty() && out.Back() == '/') { out.Pop(); }
+	if (out == ".") { out.Clear(); }
+	return out;
+}
+
+static String JoinRelDir(StringView base, StringView child)
+{
+	String b = NormalizeRelDir(base);
+	String c = NormalizeRelDir(child);
+	if (b.Empty()) { return c; }
+	if (c.Empty()) { return b; }
+	return b + "/" + c;
+}
+
+static String ParentRelDir(StringView dir)
+{
+	String d = NormalizeRelDir(dir);
+	U64 slash = d.FindLast('/');
+	if (slash == String::Npos) { return {}; }
+	return String(d.View().SubString(0, slash));
+}
+
+struct FolderTreeNode
+{
+	String relPath;
+	String displayName;
+	U32 depth = 0;
+};
+
+static void CollectFoldersRecursive(const Path& absDir, const String& relDir, U32 depth, Vector<FolderTreeNode>& outNodes)
+{
+	if (depth > 8u || absDir.Empty() || !FileSystem::IsDirectory(absDir)) { return; }
+
+	Vector<DirectoryEntry> entries = FileSystem::ListDirectory(absDir);
+	Vector<String> subNames;
+	for (const DirectoryEntry& e : entries)
+	{
+		if (!e.isDirectory) { continue; }
+		String name(e.path.FilenameView());
+		if (name.Empty() || name.Front() == '.') { continue; }
+		subNames.Push(Move(name));
+	}
+	std::sort(subNames.begin(), subNames.end());
+
+	for (const String& name : subNames)
+	{
+		String childRel = JoinRelDir(relDir, name);
+		outNodes.Push({ childRel, name, depth + 1u });
+		CollectFoldersRecursive(absDir / name, childRel, depth + 1u, outNodes);
+	}
+}
+
+static bool IsEntityVisibleAtPoint(Entity entity, const Vector2& pt)
+{
+	if (!UI::IsPointInEntity(entity, pt)) { return false; }
+	// Ensure ancestor scroll viewports also contain the point so clipped items aren't matched
+	Entity cur = entity;
+	for (U32 guard = 0; guard < 16u && cur.Valid() && Registry::IsAlive(cur.Id()); ++guard)
+	{
+		if (!Registry::HasComponent<UIHierarchy>(cur.Id())) { break; }
+		Entity parent = Registry::GetComponent<UIHierarchy>(cur.Id()).parent;
+		if (!parent.Valid() || !Registry::IsAlive(parent.Id())) { break; }
+		if (Registry::HasComponent<UIScrollArea>(parent.Id()))
 		{
-			if (out[i] == '\\') { out[i] = '/'; }
+			if (!UI::IsPointInEntity(parent, pt)) { return false; }
 		}
-		while (!out.Empty() && out.Front() == '/') { out.Erase(0, 1); }
-		while (!out.Empty() && out.Back() == '/') { out.Pop(); }
-		if (out == ".") { out.Clear(); }
-		return out;
+		cur = parent;
 	}
-
-	String JoinRelDir(StringView base, StringView child)
-	{
-		String b = NormalizeRelDir(base);
-		String c = NormalizeRelDir(child);
-		if (b.Empty()) { return c; }
-		if (c.Empty()) { return b; }
-		return b + "/" + c;
-	}
-
-	String ParentRelDir(StringView dir)
-	{
-		String d = NormalizeRelDir(dir);
-		U64 slash = d.FindLast('/');
-		if (slash == String::Npos) { return {}; }
-		return String(d.View().SubString(0, slash));
-	}
-
-	const char* AssetTypeBadge(AssetType type)
-	{
-		switch (type)
-		{
-		case AssetType::Texture:   return "TEX";
-		case AssetType::Audio:     return "AUD";
-		case AssetType::Scene:     return "SCN";
-		case AssetType::Prefab:    return "PFB";
-		case AssetType::Tileset:   return "SET";
-		case AssetType::Animation: return "ANM";
-		case AssetType::Tilemap:   return "MAP";
-		case AssetType::Shader:    return "SHD";
-		case AssetType::Font:      return "FNT";
-		case AssetType::UILayout:  return "UI";
-		default:                   return "FILE";
-		}
-	}
-
-	Color AssetTypeColor(AssetType type)
-	{
-		switch (type)
-		{
-		case AssetType::Texture:   return { 0.24f, 0.56f, 0.86f, 1.0f };
-		case AssetType::Audio:     return { 0.64f, 0.36f, 0.86f, 1.0f };
-		case AssetType::Scene:     return { 0.24f, 0.72f, 0.44f, 1.0f };
-		case AssetType::Prefab:    return { 0.22f, 0.58f, 0.94f, 1.0f };
-		case AssetType::Tileset:   return { 0.18f, 0.70f, 0.72f, 1.0f };
-		case AssetType::Animation: return { 0.90f, 0.54f, 0.22f, 1.0f };
-		case AssetType::Tilemap:   return { 0.34f, 0.64f, 0.36f, 1.0f };
-		case AssetType::Shader:    return { 0.84f, 0.34f, 0.48f, 1.0f };
-		case AssetType::Font:      return { 0.74f, 0.66f, 0.30f, 1.0f };
-		case AssetType::UILayout:  return { 0.42f, 0.74f, 0.86f, 1.0f };
-		default:                   return { 0.44f, 0.46f, 0.52f, 1.0f };
-		}
-	}
-
-	bool PointInEntityRect(Entity entity, const Vector2& pt)
-	{
-		if (!entity.Valid() || !Registry::IsAlive(entity.Id()) || !Registry::HasComponent<UIRect>(entity.Id()))
-		{
-			return false;
-		}
-		const UIRect& r = Registry::GetComponent<UIRect>(entity.Id());
-		if (r.cascadedHidden || r.resolvedSize.x <= 0.0f || r.resolvedSize.y <= 0.0f)
-		{
-			return false;
-		}
-		const Vector2 pos = UI::GetAbsoluteUIPosition(entity.Id());
-		return pt.x >= pos.x && pt.x <= pos.x + r.resolvedSize.x &&
-			pt.y >= pos.y && pt.y <= pos.y + r.resolvedSize.y;
-	}
-
-	struct FolderTreeNode
-	{
-		String relPath;
-		String displayName;
-		U32 depth = 0;
-	};
-
-	void CollectFoldersRecursive(const Path& absDir, const String& relDir, U32 depth, Vector<FolderTreeNode>& outNodes)
-	{
-		if (depth > 8u || absDir.Empty() || !FileSystem::IsDirectory(absDir)) { return; }
-
-		Vector<DirectoryEntry> entries = FileSystem::ListDirectory(absDir);
-		Vector<String> subNames;
-		for (const DirectoryEntry& e : entries)
-		{
-			if (!e.isDirectory) { continue; }
-			String name(e.path.FilenameView());
-			if (name.Empty() || name.Front() == '.') { continue; }
-			subNames.Push(Move(name));
-		}
-		std::sort(subNames.begin(), subNames.end());
-
-		for (const String& name : subNames)
-		{
-			String childRel = JoinRelDir(relDir, name);
-			outNodes.Push({ childRel, name, depth + 1u });
-			CollectFoldersRecursive(absDir / name, childRel, depth + 1u, outNodes);
-		}
-	}
-
-	bool IsEntityVisibleAtPoint(Entity entity, const Vector2& pt)
-	{
-		if (!PointInEntityRect(entity, pt)) { return false; }
-		// Ensure ancestor scroll viewports also contain the point so clipped items aren't matched
-		Entity cur = entity;
-		for (U32 guard = 0; guard < 16u && cur.Valid() && Registry::IsAlive(cur.Id()); ++guard)
-		{
-			if (!Registry::HasComponent<UIHierarchy>(cur.Id())) { break; }
-			Entity parent = Registry::GetComponent<UIHierarchy>(cur.Id()).parent;
-			if (!parent.Valid() || !Registry::IsAlive(parent.Id())) { break; }
-			if (Registry::HasComponent<UIScrollArea>(parent.Id()))
-			{
-				if (!PointInEntityRect(parent, pt)) { return false; }
-			}
-			cur = parent;
-		}
-		return true;
-	}
+	return true;
 }
 
 void Editor::ClearAssetDropTargets()
@@ -226,13 +174,33 @@ bool Editor::IsAssetDragActive()
 	return assetDragActive;
 }
 
+void Editor::ResetAssetBrowserState(bool clearUIOnly)
+{
+	assetBrowserThumbRefs.Clear();
+	assetBrowserItemCards.Clear();
+	assetBrowserFolderTargets.Clear();
+	ClearAssetDropTargets();
+	if (!clearUIOnly)
+	{
+		assetDragPressed = false;
+		assetDragActive = false;
+		if (assetDragGhostPanel.Valid() && Registry::IsAlive(assetDragGhostPanel.Id()))
+		{
+			UI::SetHidden(assetDragGhostPanel, true);
+		}
+		assetBrowserCurrentDir.Clear();
+		assetBrowserCreatingFolder = false;
+		assetBrowserDirty = true;
+	}
+}
+
 void Editor::BuildAssetBrowser()
 {
 	assetBrowserPanel = UI::CreatePanel({ { 224_px, 400_px }, { 600_px, 216_px } }, Surface, editorRoot);
-	EditorUI::SetBorder(assetBrowserPanel, 1.0f, BorderSubtle, 0.0f);
+	UI::SetBorder(assetBrowserPanel, 1.0f, BorderSubtle, 0.0f);
 
 	assetBrowserHeader = UI::CreatePanel({ { 0_px, 0_px }, { 100_pw, AssetHeaderH } }, SurfaceAlt, assetBrowserPanel);
-	EditorUI::SetBorder(assetBrowserHeader, 1.0f, BorderSubtle, 0.0f);
+	UI::SetBorder(assetBrowserHeader, 1.0f, BorderSubtle, 0.0f);
 
 	assetBrowserBody = UI::CreateContainer(
 		{ { 0_px, 0_px }, { 100_pw, 100_ph }, { 0.0f, 0.0f }, UIValue(AssetHeaderH), 0_px, 0_px, 0_px },
@@ -245,7 +213,7 @@ void Editor::BuildAssetBrowser()
 		{ 0.105f, 0.115f, 0.135f, 1.0f },
 		assetBrowserBody
 	);
-	EditorUI::SetBorder(treePane, 1.0f, BorderSubtle, 0.0f);
+	UI::SetBorder(treePane, 1.0f, BorderSubtle, 0.0f);
 	assetBrowserTreeScroll = UI::CreateScrollArea({ { 0_px, 0_px }, { 100_pw, 100_ph } }, treePane, true);
 
 	// Right asset grid pane
@@ -260,21 +228,23 @@ void Editor::BuildAssetBrowser()
 		{ 0.12f, 0.125f, 0.15f, 1.0f },
 		gridPane
 	);
-	EditorUI::SetBorder(assetBrowserFilterBar, 1.0f, BorderSubtle, 0.0f);
+	UI::SetBorder(assetBrowserFilterBar, 1.0f, BorderSubtle, 0.0f);
 
-	assetBrowserSearchInput = UI::CreateTextInput({ { 6_px, 3_px }, { 170_px, 22_px } }, assetBrowserFilterBar, true);
-	EditorUI::SetInputValue(assetBrowserSearchInput, "", "Search assets...");
-	Registry::GetComponent<UITextInput>(assetBrowserSearchInput.Id()).onChangeName = "AB_SearchChanged";
-	UI::RegisterAction("AB_SearchChanged", []() {
-		if (!assetBrowserSearchInput.Valid() || !Registry::IsAlive(assetBrowserSearchInput.Id())) { return; }
-		assetBrowserSearchQuery = Registry::GetComponent<UITextInput>(assetBrowserSearchInput.Id()).text;
-		savedAssetGridScrollY = 0.0f;
-		assetBrowserDirty = true;
-	});
+	assetBrowserSearchInput = UI::CreateTextInput(
+		{ { 6_px, 3_px }, { 170_px, 22_px } },
+		[](const String& txt) {
+			assetBrowserSearchQuery = txt;
+			savedAssetGridScrollY = 0.0f;
+			assetBrowserDirty = true;
+		},
+		{}, assetBrowserFilterBar, true
+	);
+	UI::SetTextInputText(assetBrowserSearchInput, "", "Search assets...");
 
-	Button clearSearchBtn = UI::CreateButton({ { 180_px, 3_px }, { 22_px, 22_px } }, "x", ButtonIdle, assetBrowserFilterBar, true, true);
-	clearSearchBtn.interactable.onClickName = "AB_ClearSearch";
-	UI::RegisterAction("AB_ClearSearch", []() {
+	UI::CreateButton(
+		{ { 180_px, 3_px }, { 22_px, 22_px } },
+		"x",
+		[]() {
 		assetBrowserSearchQuery.Clear();
 		assetBrowserTypeFilter = AssetType::Unknown;
 		if (assetBrowserSearchInput.Valid() && Registry::IsAlive(assetBrowserSearchInput.Id()))
@@ -283,19 +253,24 @@ void Editor::BuildAssetBrowser()
 		}
 		savedAssetGridScrollY = 0.0f;
 		assetBrowserDirty = true;
-	});
+	},
+		ButtonIdle,
+		assetBrowserFilterBar,
+		true,
+		true
+	);
 
-	struct FilterDef { const char* label; AssetType type; F32 width; };
+	struct FilterDef { AssetType type; F32 width; };
 	constexpr FilterDef kFilters[] = {
-		{ "All", AssetType::Unknown,   32.0f },
-		{ "Tex", AssetType::Texture,   34.0f },
-		{ "Aud", AssetType::Audio,     34.0f },
-		{ "Scn", AssetType::Scene,     34.0f },
-		{ "Pfb", AssetType::Prefab,    34.0f },
-		{ "Set", AssetType::Tileset,   34.0f },
-		{ "Anm", AssetType::Animation, 36.0f },
-		{ "Shd", AssetType::Shader,    34.0f },
-		{ "UI",  AssetType::UILayout,  28.0f },
+		{ AssetType::Unknown,   32.0f },
+		{ AssetType::Texture,   34.0f },
+		{ AssetType::Audio,     34.0f },
+		{ AssetType::Scene,     34.0f },
+		{ AssetType::Prefab,    34.0f },
+		{ AssetType::Tileset,   34.0f },
+		{ AssetType::Animation, 36.0f },
+		{ AssetType::Shader,    34.0f },
+		{ AssetType::UILayout,  28.0f },
 	};
 
 	assetBrowserFilterButtons.Clear();
@@ -303,21 +278,21 @@ void Editor::BuildAssetBrowser()
 	for (U32 fi = 0; fi < CountOf32(kFilters); ++fi)
 	{
 		const FilterDef f = kFilters[fi];
+		const AssetType filterType = f.type;
 		Button fb = UI::CreateButton(
 			{ { fx, 3_px }, { UIValue(f.width), 22_px } },
-			f.label, (f.type == assetBrowserTypeFilter) ? ButtonActive : ButtonIdle,
+			AssetRegistry::GetTypeInfo(filterType).filterLabel,
+			[filterType]() {
+				assetBrowserTypeFilter = (assetBrowserTypeFilter == filterType && filterType != AssetType::Unknown)
+					? AssetType::Unknown
+					: filterType;
+				savedAssetGridScrollY = 0.0f;
+				assetBrowserDirty = true;
+			},
+			(filterType == assetBrowserTypeFilter) ? ButtonActive : ButtonIdle,
 			assetBrowserFilterBar, true, true
 		);
-		fb.interactable.onClickName = String(FORMAT, "AB_Filter_", fi);
-		const AssetType filterType = f.type;
-		UI::RegisterAction(fb.interactable.onClickName, [filterType]() {
-			assetBrowserTypeFilter = (assetBrowserTypeFilter == filterType && filterType != AssetType::Unknown)
-				? AssetType::Unknown
-				: filterType;
-			savedAssetGridScrollY = 0.0f;
-			assetBrowserDirty = true;
-		});
-		assetBrowserFilterButtons.Push({ f.type, fb.entity });
+		assetBrowserFilterButtons.Push({ filterType, fb.entity });
 		fx += f.width + 4.0f;
 	}
 
@@ -332,7 +307,7 @@ void Editor::BuildAssetBrowser()
 		{ 0.14f, 0.24f, 0.36f, 0.94f },
 		editorRoot
 	);
-	EditorUI::SetBorder(assetDragGhostPanel, 1.5f, AccentBlue, 5.0f);
+	UI::SetBorder(assetDragGhostPanel, 1.5f, AccentBlue, 5.0f);
 	assetDragGhostPanel.AddComponent<UIIgnoreHitTest>();
 	assetDragGhostPanel.AddComponent<UIHidden>();
 
@@ -353,38 +328,32 @@ void Editor::RebuildAssetBrowser()
 
 	if (!assetBrowserHeader.Valid() || !Registry::IsAlive(assetBrowserHeader.Id())) { return; }
 
-	if (assetBrowserTreeScroll.viewport.Valid() && Registry::IsAlive(assetBrowserTreeScroll.viewport.Id()) &&
-		Registry::HasComponent<UIScrollArea>(assetBrowserTreeScroll.viewport.Id()))
-	{
-		savedAssetTreeScrollY = Registry::GetComponent<UIScrollArea>(assetBrowserTreeScroll.viewport.Id()).scrollOffset.y;
-	}
-	if (assetBrowserGridScroll.viewport.Valid() && Registry::IsAlive(assetBrowserGridScroll.viewport.Id()) &&
-		Registry::HasComponent<UIScrollArea>(assetBrowserGridScroll.viewport.Id()))
-	{
-		savedAssetGridScrollY = Registry::GetComponent<UIScrollArea>(assetBrowserGridScroll.viewport.Id()).scrollOffset.y;
-	}
+	EditorUI::SaveScrollOffset(assetBrowserTreeScroll.viewport, savedAssetTreeScrollY);
+	EditorUI::SaveScrollOffset(assetBrowserGridScroll.viewport, savedAssetGridScrollY);
 
 	UI::DestroyChildren(assetBrowserHeader);
 	UI::DestroyChildren(assetBrowserTreeScroll.content);
 	UI::DestroyChildren(assetBrowserGridScroll.content);
 
 	// ---- Header Bar ----
-	Button collapseBtn = UI::CreateButton(
+	UI::CreateButton(
 		{ { 4_px, 3_px }, { 78_px, 22_px } },
 		assetBrowserCollapsed ? "> Assets" : "v Assets",
-		ButtonIdle, assetBrowserHeader, true, true
-	);
-	collapseBtn.interactable.onClickName = "AB_ToggleCollapse";
-	UI::RegisterAction("AB_ToggleCollapse", []() {
+		[]() {
 		assetBrowserCollapsed = !assetBrowserCollapsed;
-		EditorUI::SetHidden(assetBrowserBody, assetBrowserCollapsed);
+		UI::SetHidden(assetBrowserBody, assetBrowserCollapsed);
 		UpdateResponsiveLayout(true);
 		assetBrowserDirty = true;
-	});
+	},
+		ButtonIdle,
+		assetBrowserHeader,
+		true,
+		true
+	);
 
 	if (!ProjectManager::HasActiveProject())
 	{
-		EditorUI::MarkNoSerialization(assetBrowserPanel);
+		UI::MarkNoSerialization(assetBrowserPanel, true);
 		return;
 	}
 
@@ -400,25 +369,26 @@ void Editor::RebuildAssetBrowser()
 	// Breadcrumb trail in header
 	F32 bx = 88.0f;
 	{
-		Button rootCrumb = UI::CreateButton(
+		UI::CreateButton(
 			{ { bx, 3_px }, { 52_px, 22_px } },
-			"Assets", assetBrowserCurrentDir.Empty() ? ButtonActive : ButtonIdle,
-			assetBrowserHeader, true, true
-		);
-		rootCrumb.interactable.onClickName = "AB_CrumbRoot";
-		UI::RegisterAction("AB_CrumbRoot", []() {
+			"Assets",
+			[]() {
 			assetBrowserCurrentDir.Clear();
 			assetBrowserCreatingFolder = false;
 			savedAssetGridScrollY = 0.0f;
 			assetBrowserDirty = true;
-		});
+		},
+			assetBrowserCurrentDir.Empty() ? ButtonActive : ButtonIdle,
+			assetBrowserHeader,
+			true,
+			true
+		);
 		bx += 56.0f;
 
 		if (!assetBrowserCurrentDir.Empty())
 		{
 			String accum;
 			U64 start = 0;
-			U32 segIdx = 0;
 			while (start <= assetBrowserCurrentDir.Size())
 			{
 				U64 slash = assetBrowserCurrentDir.Find('/', start);
@@ -435,19 +405,19 @@ void Editor::RebuildAssetBrowser()
 					accum = accum.Empty() ? String(seg) : (accum + "/" + String(seg));
 					const F32 segW = Math::Clamp(static_cast<F32>(seg.Size()) * 7.5f + 16.0f, 44.0f, 130.0f);
 					const bool isLast = (slash == String::Npos);
-					Button segBtn = UI::CreateButton(
+					String targetDir = accum;
+					UI::CreateButton(
 						{ { bx, 3_px }, { segW, 22_px } },
-						String(seg), isLast ? ButtonActive : ButtonIdle,
+						String(seg),
+						[targetDir]() {
+							assetBrowserCurrentDir = targetDir;
+							assetBrowserCreatingFolder = false;
+							savedAssetGridScrollY = 0.0f;
+							assetBrowserDirty = true;
+						},
+						isLast ? ButtonActive : ButtonIdle,
 						assetBrowserHeader, true, true
 					);
-					segBtn.interactable.onClickName = String(FORMAT, "AB_Crumb_", segIdx++);
-					String targetDir = accum;
-					UI::RegisterAction(segBtn.interactable.onClickName, [targetDir]() {
-						assetBrowserCurrentDir = targetDir;
-						assetBrowserCreatingFolder = false;
-						savedAssetGridScrollY = 0.0f;
-						assetBrowserDirty = true;
-					});
 					bx += segW + 4.0f;
 				}
 				if (slash == String::Npos) { break; }
@@ -459,17 +429,24 @@ void Editor::RebuildAssetBrowser()
 	// Right-aligned header action buttons
 	if (!assetBrowserCollapsed)
 	{
-		Button refreshBtn = UI::CreateButton({ { -74_px, 3_px }, { 68_px, 22_px }, { 1.0f, 0.0f } }, "Refresh", ButtonIdle, assetBrowserHeader, true, true);
-		refreshBtn.interactable.onClickName = "AB_Refresh";
-		UI::RegisterAction("AB_Refresh", []() {
+		UI::CreateButton(
+			{ { -74_px, 3_px }, { 68_px, 22_px }, { 1.0f, 0.0f } },
+			"Refresh",
+			[]() {
 			AssetRegistry::Refresh();
 			assetBrowserDirty = true;
 			paletteDirty = true;
-		});
+		},
+			ButtonIdle,
+			assetBrowserHeader,
+			true,
+			true
+		);
 
-		Button importHereBtn = UI::CreateButton({ { -142_px, 3_px }, { 64_px, 22_px }, { 1.0f, 0.0f } }, "Import", ButtonIdle, assetBrowserHeader, true, true);
-		importHereBtn.interactable.onClickName = "AB_ImportHere";
-		UI::RegisterAction("AB_ImportHere", []() {
+		UI::CreateButton(
+			{ { -142_px, 3_px }, { 64_px, 22_px }, { 1.0f, 0.0f } },
+			"Import",
+			[]() {
 			if (!ProjectManager::HasActiveProject()) { return; }
 			Vector<Path> files = Platform::OpenAssetFilesDialog();
 			if (files.Empty()) { return; }
@@ -498,36 +475,49 @@ void Editor::RebuildAssetBrowser()
 			{
 				OpenImportModal();
 			}
-		});
-
-		Button newFolderBtn = UI::CreateButton(
-			{ { -222_px, 3_px }, { 76_px, 22_px }, { 1.0f, 0.0f } },
-			"+ Folder", assetBrowserCreatingFolder ? ButtonActive : PlayActive,
-			assetBrowserHeader, true, true
+		},
+			ButtonIdle,
+			assetBrowserHeader,
+			true,
+			true
 		);
-		newFolderBtn.interactable.onClickName = "AB_ToggleNewFolder";
-		UI::RegisterAction("AB_ToggleNewFolder", []() {
+
+		UI::CreateButton(
+			{ { -222_px, 3_px }, { 76_px, 22_px }, { 1.0f, 0.0f } },
+			"+ Folder",
+			[]() {
 			assetBrowserCreatingFolder = !assetBrowserCreatingFolder;
 			assetBrowserDirty = true;
-		});
+		},
+			assetBrowserCreatingFolder ? ButtonActive : PlayActive,
+			assetBrowserHeader,
+			true,
+			true
+		);
 
 		if (!assetBrowserCurrentDir.Empty())
 		{
-			Button upBtn = UI::CreateButton({ { -258_px, 3_px }, { 32_px, 22_px }, { 1.0f, 0.0f } }, "..", ButtonIdle, assetBrowserHeader, true, true);
-			upBtn.interactable.onClickName = "AB_GoUp";
-			UI::RegisterAction("AB_GoUp", []() {
+			UI::CreateButton(
+				{ { -258_px, 3_px }, { 32_px, 22_px }, { 1.0f, 0.0f } },
+				"..",
+				[]() {
 				assetBrowserCurrentDir = ParentRelDir(assetBrowserCurrentDir);
 				assetBrowserCreatingFolder = false;
 				savedAssetGridScrollY = 0.0f;
 				assetBrowserDirty = true;
-			});
+			},
+				ButtonIdle,
+				assetBrowserHeader,
+				true,
+				true
+			);
 		}
 	}
 
-	EditorUI::SetHidden(assetBrowserBody, assetBrowserCollapsed);
+	UI::SetHidden(assetBrowserBody, assetBrowserCollapsed);
 	if (assetBrowserCollapsed)
 	{
-		EditorUI::MarkNoSerialization(assetBrowserPanel);
+		UI::MarkNoSerialization(assetBrowserPanel, true);
 		return;
 	}
 
@@ -544,20 +534,19 @@ void Editor::RebuildAssetBrowser()
 		const F32 indent = static_cast<F32>(node.depth) * 12.0f;
 		const F32 rowW = Math::Max(60.0f, AssetTreeW - 22.0f - indent);
 
+		String targetRel = node.relPath;
 		Button fBtn = UI::CreateButton(
 			{ { 4.0f + indent, ty }, { rowW, 22_px } },
 			node.displayName,
+			[targetRel]() {
+				assetBrowserCurrentDir = targetRel;
+				assetBrowserCreatingFolder = false;
+				savedAssetGridScrollY = 0.0f;
+				assetBrowserDirty = true;
+			},
 			selected ? ButtonActive : Color{ 0.14f, 0.15f, 0.18f, 1.0f },
 			assetBrowserTreeScroll.content, true, true
 		);
-		fBtn.interactable.onClickName = String(FORMAT, "AB_Tree_", i);
-		String targetRel = node.relPath;
-		UI::RegisterAction(fBtn.interactable.onClickName, [targetRel]() {
-			assetBrowserCurrentDir = targetRel;
-			assetBrowserCreatingFolder = false;
-			savedAssetGridScrollY = 0.0f;
-			assetBrowserDirty = true;
-		});
 
 		assetBrowserFolderTargets.Push({ node.relPath, fBtn.entity });
 		ty += 24.0f;
@@ -571,18 +560,10 @@ void Editor::RebuildAssetBrowser()
 	if (assetBrowserCreatingFolder)
 	{
 		Entity bar = UI::CreatePanel({ { 6_px, gy }, { gridW - 12.0f, 34_px } }, SurfaceAlt, assetBrowserGridScroll.content);
-		EditorUI::SetBorder(bar, 1.0f, AccentBlue, 4.0f);
+		UI::SetBorder(bar, 1.0f, AccentBlue, 4.0f);
 
 		const F32 inputW = Math::Max(80.0f, gridW - 166.0f);
-		Entity nameInput = UI::CreateTextInput({ { 6_px, 4_px }, { inputW, 26_px } }, bar, true);
-		EditorUI::SetInputValue(nameInput, "", "New folder name...");
-
-		Button okBtn = UI::CreateButton({ { inputW + 12.0f, 4_px }, { 64_px, 26_px } }, "Create", PlayActive, bar, true, true);
-		okBtn.interactable.onClickName = "AB_CreateFolderConfirm";
-		Registry::GetComponent<UITextInput>(nameInput.Id()).onSubmitName = "AB_CreateFolderConfirm";
-		UI::RegisterAction("AB_CreateFolderConfirm", [nameInput]() {
-			if (!Registry::IsAlive(nameInput.Id())) { return; }
-			const String& folderName = Registry::GetComponent<UITextInput>(nameInput.Id()).text;
+		auto ConfirmCreateFolder = [](const String& folderName) {
 			if (!EditorUI::IsValidFileName(folderName))
 			{
 				SetStatusToast("Invalid folder name.", true);
@@ -600,14 +581,27 @@ void Editor::RebuildAssetBrowser()
 			{
 				SetStatusToast("Failed to create folder.", true);
 			}
-		});
+		};
+		Entity nameInput = UI::CreateTextInput({ { 6_px, 4_px }, { inputW, 26_px } }, {}, ConfirmCreateFolder, bar, true);
+		UI::SetTextInputText(nameInput, "", "New folder name...");
 
-		Button cancelBtn = UI::CreateButton({ { inputW + 80.0f, 4_px }, { 58_px, 26_px } }, "Cancel", ButtonIdle, bar, true, true);
-		cancelBtn.interactable.onClickName = "AB_CreateFolderCancel";
-		UI::RegisterAction("AB_CreateFolderCancel", []() {
+		UI::CreateButton({ { inputW + 12.0f, 4_px }, { 64_px, 26_px } }, "Create", [nameInput, ConfirmCreateFolder]() {
+			if (!Registry::IsAlive(nameInput.Id())) { return; }
+			ConfirmCreateFolder(Registry::GetComponent<UITextInput>(nameInput.Id()).text);
+		}, PlayActive, bar, true, true);
+
+		UI::CreateButton(
+			{ { inputW + 80.0f, 4_px }, { 58_px, 26_px } },
+			"Cancel",
+			[]() {
 			assetBrowserCreatingFolder = false;
 			assetBrowserDirty = true;
-		});
+		},
+			ButtonIdle,
+			bar,
+			true,
+			true
+		);
 
 		gy += 40.0f;
 	}
@@ -616,7 +610,7 @@ void Editor::RebuildAssetBrowser()
 	for (U32 fi = 0; fi < static_cast<U32>(assetBrowserFilterButtons.Size()); ++fi)
 	{
 		const bool active = (assetBrowserFilterButtons[fi].first == assetBrowserTypeFilter);
-		EditorUI::SetButtonColor(assetBrowserFilterButtons[fi].second, active ? ButtonActive : ButtonIdle);
+		UI::SetButtonColor(assetBrowserFilterButtons[fi].second, active ? ButtonActive : ButtonIdle);
 	}
 
 	// Collect subdirectories and files (recursive when searching or type-filtering!)
@@ -715,20 +709,22 @@ void Editor::RebuildAssetBrowser()
 
 		Button card = UI::CreateButton(
 			{ { cx, cy }, { CardW, CardH } },
-			"", { 0.16f, 0.17f, 0.20f, 1.0f },
-			assetBrowserGridScroll.content, true, true
-		);
-		EditorUI::SetBorder(card.entity, 1.0f, { 0.72f, 0.56f, 0.22f, 0.85f }, 5.0f);
-		card.interactable.onClickName = String(FORMAT, "AB_Dir_", fi);
-		UI::RegisterAction(card.interactable.onClickName, [childRel]() {
+			"",
+			[childRel]() {
 			assetBrowserCurrentDir = childRel;
 			assetBrowserCreatingFolder = false;
 			savedAssetGridScrollY = 0.0f;
 			assetBrowserDirty = true;
-		});
+		},
+			{ 0.16f, 0.17f, 0.20f, 1.0f },
+			assetBrowserGridScroll.content,
+			true,
+			true
+		);
+		UI::SetBorder(card.entity, 1.0f, { 0.72f, 0.56f, 0.22f, 0.85f }, 5.0f);
 
 		Entity badge = UI::CreatePanel({ { 22_px, 10_px }, { 48_px, 34_px } }, { 0.76f, 0.58f, 0.20f, 0.90f }, card.entity);
-		EditorUI::SetBorder(badge, 1.0f, { 0.94f, 0.78f, 0.36f, 1.0f }, 4.0f);
+		UI::SetBorder(badge, 1.0f, { 0.94f, 0.78f, 0.36f, 1.0f }, 4.0f);
 		badge.AddComponent<UIIgnoreHitTest>();
 
 		Entity badgeTxt = UI::CreateText({ { 0_px, 0_px }, { 48_px, 34_px } }, "DIR", 12_px, false, true, { 0.08f, 0.08f, 0.10f, 1.0f }, badge);
@@ -754,64 +750,67 @@ void Editor::RebuildAssetBrowser()
 		const F32 cx = 6.0f + static_cast<F32>(col) * (CardW + Gap);
 		const F32 cy = gy + static_cast<F32>(row) * (CardH + Gap);
 
-		const Color typeCol = AssetTypeColor(entry.type);
+		const AssetTypeInfo& typeInfo = AssetRegistry::GetTypeInfo(entry.type);
+		const Color typeCol = typeInfo.accentColor;
 		const String stem(Path(entry.assetKey.View()).StemView());
 
+		AssetEntry entryCopy = entry;
 		Button card = UI::CreateButton(
 			{ { cx, cy }, { CardW, CardH } },
-			"", SurfaceAlt, assetBrowserGridScroll.content, true, true
+			"",
+			[entryCopy]() {
+				if (assetDragActive) { return; }
+				const F64 now = Time::AbsoluteTime();
+				const bool isDoubleClick = (entryCopy.id != InvalidAssetId && entryCopy.id == gLastClickedAssetId && (now - gLastClickedAssetTime) < 0.35);
+				gLastClickedAssetId = entryCopy.id;
+				gLastClickedAssetTime = now;
+
+				if (entryCopy.type == AssetType::Texture)
+				{
+					std::shared_ptr<Texture> tex = Resources::Load<Texture>(entryCopy.id);
+					if (tex)
+					{
+						activeTilesetId = InvalidAssetId;
+						visualBrushMode = VisualBrushMode::SingleTexture;
+						selectedTextureId = tex->Id();
+						paletteDirty = true;
+					}
+				}
+
+				if (isDoubleClick)
+				{
+					switch (entryCopy.type)
+					{
+					case AssetType::Scene:
+						OpenScene(entryCopy.virtualPath);
+						break;
+					case AssetType::Prefab:
+						OpenPrefabEditor(false, entryCopy.id);
+						break;
+					case AssetType::Tileset:
+						activeTilesetId = entryCopy.id;
+						OpenTilesetEditor(false);
+						break;
+					case AssetType::Animation:
+						OpenAnimatorEditor(false, entryCopy.id);
+						break;
+					case AssetType::UILayout:
+						OpenUIEditor(false, entryCopy.virtualPath);
+						break;
+					case AssetType::Audio:
+					{
+						std::shared_ptr<AudioClip> clip = Resources::Load<AudioClip>(entryCopy.id);
+						if (clip) { Audio::Play(clip); }
+						break;
+					}
+					default:
+						break;
+					}
+				}
+			},
+			SurfaceAlt, assetBrowserGridScroll.content, true, true
 		);
-		EditorUI::SetBorder(card.entity, 1.0f, BorderSubtle, 5.0f);
-		card.interactable.onClickName = String(FORMAT, "AB_Item_", ai);
-
-		AssetEntry entryCopy = entry;
-		UI::RegisterAction(card.interactable.onClickName, [entryCopy]() {
-			if (assetDragActive) { return; }
-			const F64 now = Time::AbsoluteTime();
-			const bool isDoubleClick = (entryCopy.id != InvalidAssetId && entryCopy.id == gLastClickedAssetId && (now - gLastClickedAssetTime) < 0.35);
-			gLastClickedAssetId = entryCopy.id;
-			gLastClickedAssetTime = now;
-
-			if (entryCopy.type == AssetType::Texture)
-			{
-				std::shared_ptr<Texture> tex = Resources::Load<Texture>(entryCopy.id);
-				if (tex)
-				{
-					activeTilesetId = InvalidAssetId;
-					visualBrushMode = VisualBrushMode::SingleTexture;
-					selectedTextureId = tex->Id();
-					paletteDirty = true;
-				}
-			}
-
-			if (isDoubleClick)
-			{
-				switch (entryCopy.type)
-				{
-				case AssetType::Scene:
-					OpenScene(entryCopy.virtualPath);
-					break;
-				case AssetType::Prefab:
-					OpenPrefabEditor(false, entryCopy.id);
-					break;
-				case AssetType::Tileset:
-					activeTilesetId = entryCopy.id;
-					OpenTilesetEditor(false);
-					break;
-				case AssetType::Animation:
-					OpenAnimatorEditor(false, entryCopy.id);
-					break;
-				case AssetType::Audio:
-				{
-					std::shared_ptr<AudioClip> clip = Resources::Load<AudioClip>(entryCopy.id);
-					if (clip) { Audio::Play(clip); }
-					break;
-				}
-				default:
-					break;
-				}
-			}
-		});
+		UI::SetBorder(card.entity, 1.0f, BorderSubtle, 5.0f);
 
 		if (entry.type == AssetType::Texture && entry.id != InvalidAssetId)
 		{
@@ -819,17 +818,17 @@ void Editor::RebuildAssetBrowser()
 			if (tex) { assetBrowserThumbRefs.Push(tex); }
 
 			Entity thumb = UI::CreatePanel({ { 22_px, 6_px }, { 48_px, 44_px } }, { 1.0f, 1.0f, 1.0f, 1.0f }, card.entity);
-			EditorUI::SetBorder(thumb, 1.0f, BorderSubtle, 3.0f);
+			UI::SetBorder(thumb, 1.0f, BorderSubtle, 3.0f);
 			Registry::GetComponent<UIPanel>(thumb.Id()).SetTexture(entry.id);
 			thumb.AddComponent<UIIgnoreHitTest>();
 		}
 		else
 		{
 			Entity badge = UI::CreatePanel({ { 22_px, 10_px }, { 48_px, 34_px } }, typeCol, card.entity);
-			EditorUI::SetBorder(badge, 1.0f, { 1.0f, 1.0f, 1.0f, 0.25f }, 4.0f);
+			UI::SetBorder(badge, 1.0f, { 1.0f, 1.0f, 1.0f, 0.25f }, 4.0f);
 			badge.AddComponent<UIIgnoreHitTest>();
 
-			Entity badgeTxt = UI::CreateText({ { 0_px, 0_px }, { 48_px, 34_px } }, AssetTypeBadge(entry.type), 12_px, false, true, { 0.06f, 0.06f, 0.08f, 1.0f }, badge);
+			Entity badgeTxt = UI::CreateText({ { 0_px, 0_px }, { 48_px, 34_px } }, typeInfo.badge, 12_px, false, true, { 0.06f, 0.06f, 0.08f, 1.0f }, badge);
 			badgeTxt.GetComponent<UIText>().alignment = TextAlignment::Center;
 			badgeTxt.GetComponent<UIText>().verticalCenter = true;
 			badgeTxt.AddComponent<UIIgnoreHitTest>();
@@ -858,16 +857,10 @@ void Editor::RebuildAssetBrowser()
 		UI::CreateContainer({ { 6_px, endY }, { 10_px, 6_px } }, assetBrowserGridScroll.content).AddComponent<UIIgnoreHitTest>();
 	}
 
-	if (savedAssetTreeScrollY != 0.0f && Registry::IsAlive(assetBrowserTreeScroll.viewport.Id()))
-	{
-		Registry::GetComponent<UIScrollArea>(assetBrowserTreeScroll.viewport.Id()).scrollOffset.y = savedAssetTreeScrollY;
-	}
-	if (savedAssetGridScrollY != 0.0f && Registry::IsAlive(assetBrowserGridScroll.viewport.Id()))
-	{
-		Registry::GetComponent<UIScrollArea>(assetBrowserGridScroll.viewport.Id()).scrollOffset.y = savedAssetGridScrollY;
-	}
+	EditorUI::RestoreScrollOffset(assetBrowserTreeScroll.viewport, savedAssetTreeScrollY);
+	EditorUI::RestoreScrollOffset(assetBrowserGridScroll.viewport, savedAssetGridScrollY);
 
-	EditorUI::MarkNoSerialization(assetBrowserPanel);
+	UI::MarkNoSerialization(assetBrowserPanel, true);
 }
 
 void Editor::UpdateAssetBrowserDragDrop()
@@ -876,7 +869,7 @@ void Editor::UpdateAssetBrowserDragDrop()
 	{
 		assetDragPressed = false;
 		assetDragActive = false;
-		EditorUI::SetHidden(assetDragGhostPanel, true);
+		UI::SetHidden(assetDragGhostPanel, true);
 		return;
 	}
 
@@ -885,11 +878,11 @@ void Editor::UpdateAssetBrowserDragDrop()
 	// 1. Detect initial press on an asset card
 	if (!assetDragPressed && !assetDragActive && !assetBrowserCollapsed && Input::OnButtonDown(ButtonCode::LeftMouse))
 	{
-		if (PointInEntityRect(assetBrowserGridScroll.viewport, mouse))
+		if (UI::IsPointInEntity(assetBrowserGridScroll.viewport, mouse))
 		{
 			for (const auto& pair : assetBrowserItemCards)
 			{
-				if (PointInEntityRect(pair.second, mouse))
+				if (UI::IsPointInEntity(pair.second, mouse))
 				{
 					assetDragPressed = true;
 					assetDragStartPos = mouse;
@@ -907,10 +900,10 @@ void Editor::UpdateAssetBrowserDragDrop()
 	{
 		assetDragPressed = false;
 		assetDragActive = false;
-		EditorUI::SetHidden(assetDragGhostPanel, true);
+		UI::SetHidden(assetDragGhostPanel, true);
 		if (gHoveredDropHighlightEntity.Valid() && Registry::IsAlive(gHoveredDropHighlightEntity.Id()))
 		{
-			EditorUI::SetBorder(gHoveredDropHighlightEntity, 1.0f, BorderSubtle, 4.0f);
+			UI::SetBorder(gHoveredDropHighlightEntity, 1.0f, BorderSubtle, 4.0f);
 		}
 		gHoveredDropHighlightEntity = {};
 		return;
@@ -923,13 +916,13 @@ void Editor::UpdateAssetBrowserDragDrop()
 		if (d.x * d.x + d.y * d.y >= 25.0f)
 		{
 			assetDragActive = true;
-			EditorUI::SetHidden(assetDragGhostPanel, false);
+			UI::SetHidden(assetDragGhostPanel, false);
 			UI::BringWindowToFront(assetDragGhostPanel.Id());
 			if (Registry::IsAlive(assetDragGhostLabel.Id()))
 			{
 				String stem(Path(assetDragEntry.assetKey.View()).StemView());
 				Registry::GetComponent<UIText>(assetDragGhostLabel.Id()).text =
-					String(FORMAT, "[", AssetTypeBadge(assetDragEntry.type), "] ", stem);
+					String(FORMAT, "[", AssetRegistry::GetTypeInfo(assetDragEntry.type).badge, "] ", stem);
 			}
 		}
 	}
@@ -937,7 +930,7 @@ void Editor::UpdateAssetBrowserDragDrop()
 	// 3. While dragging, update ghost position and highlight compatible drop targets
 	if (assetDragActive && Input::ButtonDown(ButtonCode::LeftMouse))
 	{
-		EditorUI::SetRectPixels(assetDragGhostPanel, mouse.x + 14.0f, mouse.y + 10.0f, 184.0f, 28.0f);
+		UI::SetRectPixels(assetDragGhostPanel, mouse.x + 14.0f, mouse.y + 10.0f, 184.0f, 28.0f);
 
 		Entity newHighlight{};
 		bool overValidTarget = false;
@@ -964,12 +957,17 @@ void Editor::UpdateAssetBrowserDragDrop()
 			}
 		}
 
-		if (!overValidTarget && !isPreviewViewport && PointInEntityRect(viewportPanel, mouse))
+		if (!overValidTarget && UI::IsPointInEntity(viewportPanel, mouse))
 		{
-			if (assetDragEntry.type == AssetType::Texture ||
+			if (assetDragEntry.type == AssetType::UILayout)
+			{
+				overValidTarget = true;
+			}
+			else if (!isPreviewViewport &&
+				(assetDragEntry.type == AssetType::Texture ||
 				assetDragEntry.type == AssetType::Audio ||
 				assetDragEntry.type == AssetType::Prefab ||
-				assetDragEntry.type == AssetType::Scene)
+				assetDragEntry.type == AssetType::Scene))
 			{
 				overValidTarget = true;
 			}
@@ -979,16 +977,16 @@ void Editor::UpdateAssetBrowserDragDrop()
 		{
 			if (gHoveredDropHighlightEntity.Valid() && Registry::IsAlive(gHoveredDropHighlightEntity.Id()))
 			{
-				EditorUI::SetBorder(gHoveredDropHighlightEntity, 1.0f, BorderSubtle, 4.0f);
+				UI::SetBorder(gHoveredDropHighlightEntity, 1.0f, BorderSubtle, 4.0f);
 			}
 			gHoveredDropHighlightEntity = newHighlight;
 			if (gHoveredDropHighlightEntity.Valid() && Registry::IsAlive(gHoveredDropHighlightEntity.Id()))
 			{
-				EditorUI::SetBorder(gHoveredDropHighlightEntity, 2.0f, { 0.30f, 0.90f, 0.56f, 1.0f }, 4.0f);
+				UI::SetBorder(gHoveredDropHighlightEntity, 2.0f, { 0.30f, 0.90f, 0.56f, 1.0f }, 4.0f);
 			}
 		}
 
-		EditorUI::SetBorder(
+		UI::SetBorder(
 			assetDragGhostPanel,
 			1.5f,
 			overValidTarget ? Color{ 0.30f, 0.92f, 0.56f, 1.0f } : AccentBlue,
@@ -1004,11 +1002,11 @@ void Editor::UpdateAssetBrowserDragDrop()
 		const AssetEntry dropped = assetDragEntry;
 		assetDragPressed = false;
 		assetDragActive = false;
-		EditorUI::SetHidden(assetDragGhostPanel, true);
+		UI::SetHidden(assetDragGhostPanel, true);
 
 		if (gHoveredDropHighlightEntity.Valid() && Registry::IsAlive(gHoveredDropHighlightEntity.Id()))
 		{
-			EditorUI::SetBorder(gHoveredDropHighlightEntity, 1.0f, BorderSubtle, 4.0f);
+			UI::SetBorder(gHoveredDropHighlightEntity, 1.0f, BorderSubtle, 4.0f);
 		}
 		gHoveredDropHighlightEntity = {};
 
@@ -1060,9 +1058,29 @@ void Editor::UpdateAssetBrowserDragDrop()
 			}
 		}
 
-		// C. Drop onto the Editor Viewport
+		// C. Drop onto the Editor / Preview Viewport
+		if (dropped.type == AssetType::UILayout && UI::IsPointInEntity(viewportPanel, mouse))
+		{
+			const String stem(Path(dropped.assetKey.View()).StemView());
+			BeginEntityTransaction("Drop UI Layout");
+			Entity e = Registry::CreateEntity();
+			e.AddComponent<EntityName>().name = stem;
+			UILayoutComponent& uiComp = e.AddComponent<UILayoutComponent>();
+			uiComp.layoutId = dropped.id;
+			uiComp.layoutPath = dropped.virtualPath;
+			uiComp.visible = true;
+			uiComp.loadInEditor = true;
+			SelectSingleEntity(e.Id());
+			EndEntityTransaction();
+			SelectTool(EditorTool::Entity);
+			entityPaletteDirty = true;
+			hierarchyWindowDirty = true;
+			SetStatusToast("Added UI Layout '" + stem + "' to scene.");
+			return;
+		}
+
 		Vector2 vpPos{}, vpSize{};
-		if (!isPreviewViewport && GetViewportRect(vpPos, vpSize) && PointInEntityRect(viewportPanel, mouse))
+		if (!isPreviewViewport && GetViewportRect(vpPos, vpSize) && UI::IsPointInEntity(viewportPanel, mouse))
 		{
 			Vector4 area = Renderer::RenderArea();
 			if (area.z > 0.0f && area.w > 0.0f && cameraEntity.Valid() && Registry::IsAlive(cameraEntity.Id()))
@@ -1115,10 +1133,8 @@ void Editor::UpdateAssetBrowserDragDrop()
 						SpriteComponent& spr = e.AddComponent<SpriteComponent>();
 						spr.textureId = dropped.id;
 						selectedEntityId = e.Id();
-						activeTool = EditorTool::Entity;
 						EndEntityTransaction();
-						SyncRightPaletteMode();
-						RefreshButtonHighlights();
+						SelectTool(EditorTool::Entity);
 						entityPaletteDirty = true;
 						hierarchyWindowDirty = true;
 						SetStatusToast("Created Sprite '" + stem + "'.");
@@ -1148,10 +1164,8 @@ void Editor::UpdateAssetBrowserDragDrop()
 						AudioEmitter& em = e.AddComponent<AudioEmitter>();
 						em.clipId = dropped.id;
 						selectedEntityId = e.Id();
-						activeTool = EditorTool::Entity;
 						EndEntityTransaction();
-						SyncRightPaletteMode();
-						RefreshButtonHighlights();
+						SelectTool(EditorTool::Entity);
 						entityPaletteDirty = true;
 						hierarchyWindowDirty = true;
 						SetStatusToast("Created Audio Emitter '" + stem + "'.");
@@ -1164,10 +1178,8 @@ void Editor::UpdateAssetBrowserDragDrop()
 					if (inst.Valid())
 					{
 						selectedEntityId = inst.Id();
-						activeTool = EditorTool::Entity;
 						EndEntityTransaction();
-						SyncRightPaletteMode();
-						RefreshButtonHighlights();
+						SelectTool(EditorTool::Entity);
 						entityPaletteDirty = true;
 						hierarchyWindowDirty = true;
 						SetStatusToast("Spawned prefab '" + stem + "'.");
@@ -1193,7 +1205,7 @@ void Editor::HandleAssetBrowserContextMenu()
 	if (IsAssetDragActive()) { return; }
 
 	const Vector2 mousePos = Input::MousePosition();
-	if (!PointInEntityRect(assetBrowserBody, mousePos)) { return; }
+	if (!UI::IsPointInEntity(assetBrowserBody, mousePos)) { return; }
 
 	// 1. Right-click on an asset card
 	for (U32 i = 0; i < static_cast<U32>(assetBrowserItemCards.Size()); ++i)
@@ -1208,9 +1220,7 @@ void Editor::HandleAssetBrowserContextMenu()
 			const AssetId pfId = entry.id;
 			items.Push({ "Arm Prefab Brush", "", [pfId]() {
 				activePrefabId = pfId;
-				activeTool = EditorTool::Entity;
-				SyncRightPaletteMode();
-				RefreshButtonHighlights();
+				SelectTool(EditorTool::Entity);
 				entityPaletteDirty = true;
 			} });
 			items.Push({ "Edit Prefab...", "", [pfId]() { OpenPrefabEditor(false, pfId); } });
@@ -1261,7 +1271,16 @@ void Editor::HandleAssetBrowserContextMenu()
 				}
 			} });
 		}
-		else if (entry.type == AssetType::Shader || entry.type == AssetType::UILayout)
+		else if (entry.type == AssetType::UILayout)
+		{
+			String vp = entry.virtualPath;
+			items.Push({ "Edit in Visual UI Editor...", "", [vp]() { OpenUIEditor(false, vp); } });
+			items.Push({ "Open in External Editor", "", [vp]() {
+				Path p = FileIO::ResolvePath(vp);
+				if (!p.Empty()) { Platform::OpenPathInExplorer(p); }
+			} });
+		}
+		else if (entry.type == AssetType::Shader)
 		{
 			String vp = entry.virtualPath;
 			items.Push({ "Open in External Editor", "", [vp]() {
@@ -1361,12 +1380,15 @@ void Editor::HandleAssetBrowserContextMenu()
 	}
 
 	// 3. Right-click on empty grid space
-	if (PointInEntityRect(assetBrowserGridScroll.viewport, mousePos))
+	if (UI::IsPointInEntity(assetBrowserGridScroll.viewport, mousePos))
 	{
 		Vector<ContextMenuItem> items;
 		items.Push({ "+ New Folder", "", []() {
 			assetBrowserCreatingFolder = true;
 			assetBrowserDirty = true;
+		} });
+		items.Push({ "+ New UI Layout (.nhui)", "", []() {
+			OpenUIEditor(true);
 		} });
 		items.Push({ "Refresh Assets", "", []() {
 			AssetRegistry::Refresh();

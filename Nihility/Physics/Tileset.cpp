@@ -13,18 +13,15 @@
 
 Hashmap<AssetId, std::shared_ptr<Tileset>> TilesetManager::tilesets{};
 
-namespace
+static bool ParseU32Value(StringView sv, U32& out)
 {
-	bool ParseU32Value(StringView sv, U32& out)
-	{
-		sv = sv.Trim();
-		if (sv.Empty()) { return false; }
-		U32 v = 0;
-		const auto [ptr, ec] = std::from_chars(sv.Data(), sv.Data() + sv.Size(), v);
-		if (ec != std::errc{} || ptr != sv.Data() + sv.Size()) { return false; }
-		out = v;
-		return true;
-	}
+	sv = sv.Trim();
+	if (sv.Empty()) { return false; }
+	U32 v = 0;
+	const auto [ptr, ec] = std::from_chars(sv.Data(), sv.Data() + sv.Size(), v);
+	if (ec != std::errc{} || ptr != sv.Data() + sv.Size()) { return false; }
+	out = v;
+	return true;
 }
 
 U8 TerrainRuleSet::CanonicalizeMask(U8 rawMask, AutotileMode mode)

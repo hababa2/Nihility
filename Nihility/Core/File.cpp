@@ -1,7 +1,6 @@
 #include "File.hpp"
 
 #include "Nihility.hpp"
-#include "Projects/Project.hpp"
 
 #include "Containers/Pool.hpp"
 #include "Platform/WindowsInclude.hpp"
@@ -163,14 +162,14 @@ void FileIO::Shutdown()
 	}
 }
 
-void FileIO::MountProject(const Project& project)
+void FileIO::MountProject(const Path& rootDir, const Path& assetDir, const Path& configDir, const Path& cacheDir)
 {
 	std::unique_lock lock(mountMutex);
 
-	mounts[(U64)MountPoint::ProjectRoot] = StripTrailingSeparators(project.rootDirectory);
-	mounts[(U64)MountPoint::Assets] = StripTrailingSeparators(project.assetDirectory);
-	mounts[(U64)MountPoint::Config] = StripTrailingSeparators(project.configDirectory);
-	mounts[(U64)MountPoint::Cache] = StripTrailingSeparators(project.cacheDirectory);
+	mounts[(U64)MountPoint::ProjectRoot] = StripTrailingSeparators(rootDir);
+	mounts[(U64)MountPoint::Assets] = StripTrailingSeparators(assetDir);
+	mounts[(U64)MountPoint::Config] = StripTrailingSeparators(configDir);
+	mounts[(U64)MountPoint::Cache] = StripTrailingSeparators(cacheDir);
 }
 
 void FileIO::UnmountProject()

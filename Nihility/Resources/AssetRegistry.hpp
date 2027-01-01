@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Defines.hpp"
+#include "Core/Color.hpp"
 #include "Resources/AssetHash.hpp"
 
 #include <shared_mutex>
@@ -19,6 +20,18 @@ enum class AssetType : U8
 	Animation,
 	UILayout,
 	Count
+};
+
+struct AssetTypeInfo
+{
+	const char* name = "Unknown";
+	const char* badge = "FILE";
+	const char* filterLabel = "All";
+	const char* importBadge = "[File]";
+	const char* defaultSubdir = "";
+	const char* cookedExtension = "";
+	Color accentColor{ 0.44f, 0.46f, 0.52f, 1.0f };
+	bool showInFilterBar = false;
 };
 
 struct AssetEntry
@@ -64,6 +77,8 @@ public:
 	static U32 AssetCount();
 
 	static AssetType ClassifyExtension(StringView extension);
+	static const AssetTypeInfo& GetTypeInfo(AssetType type);
+	static String CleanAssetKey(StringView virtualPath);
 
 	static U64 Generation();
 

@@ -53,6 +53,9 @@
     <Filter Include="Source Files\Projects">
       <UniqueIdentifier>{e00aec37-2f20-46a0-b961-85a748a09da1}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Source Files\Systems">
+      <UniqueIdentifier>{8a7c4b2e-91d3-4f6a-b5e2-3c9f1e4d6a80}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Nihility.hpp">
@@ -82,20 +85,20 @@
     <ClInclude Include="Core\Containers.hpp">
       <Filter>Source Files\Core</Filter>
     </ClInclude>
-    <ClInclude Include="Core\Coroutines.hpp">
-      <Filter>Source Files\Core</Filter>
-    </ClInclude>
     <ClInclude Include="Core\Time.hpp">
       <Filter>Source Files\Core</Filter>
     </ClInclude>
-    <ClInclude Include="Core\Timers.hpp">
-      <Filter>Source Files\Core</Filter>
+    <ClInclude Include="Systems\Coroutines.hpp">
+      <Filter>Source Files\Systems</Filter>
     </ClInclude>
-    <ClInclude Include="Core\Tween.hpp">
-      <Filter>Source Files\Core</Filter>
+    <ClInclude Include="Systems\Timers.hpp">
+      <Filter>Source Files\Systems</Filter>
     </ClInclude>
-    <ClInclude Include="Core\Profiler.hpp">
-      <Filter>Source Files\Core</Filter>
+    <ClInclude Include="Systems\Tween.hpp">
+      <Filter>Source Files\Systems</Filter>
+    </ClInclude>
+    <ClInclude Include="Systems\Profiler.hpp">
+      <Filter>Source Files\Systems</Filter>
     </ClInclude>
     <ClInclude Include="Core\File.hpp">
       <Filter>Source Files\Core</Filter>
@@ -109,11 +112,11 @@
     <ClInclude Include="Core\CrashHandler.hpp">
       <Filter>Source Files\Core</Filter>
     </ClInclude>
-    <ClInclude Include="Core\DevConsole.hpp">
-      <Filter>Source Files\Core</Filter>
+    <ClInclude Include="Systems\DevConsole.hpp">
+      <Filter>Source Files\Systems</Filter>
     </ClInclude>
-    <ClInclude Include="Core\SaveSystem.hpp">
-      <Filter>Source Files\Core</Filter>
+    <ClInclude Include="Systems\SaveSystem.hpp">
+      <Filter>Source Files\Systems</Filter>
     </ClInclude>
     <ClInclude Include="Core\Settings.hpp">
       <Filter>Source Files\Core</Filter>
@@ -152,9 +155,6 @@
       <Filter>Source Files\Containers</Filter>
     </ClInclude>
     <ClInclude Include="Containers\CircularQueue.hpp">
-      <Filter>Source Files\Containers</Filter>
-    </ClInclude>
-    <ClInclude Include="Containers\Hash.hpp">
       <Filter>Source Files\Containers</Filter>
     </ClInclude>
     <ClInclude Include="Containers\Hashmap.hpp">
@@ -286,6 +286,12 @@
     <ClInclude Include="Rendering\UI.hpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClInclude>
+    <ClInclude Include="Rendering\UIComponents.hpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClInclude>
+    <ClInclude Include="Rendering\UITypes.hpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClInclude>
     <ClInclude Include="Rendering\PauseMenu.hpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClInclude>
@@ -336,20 +342,29 @@
     <ClCompile Include="Platform\Input.cpp">
       <Filter>Source Files\Platform</Filter>
     </ClCompile>
-    <ClCompile Include="Core\Coroutines.cpp">
-      <Filter>Source Files\Core</Filter>
+    <ClCompile Include="Platform\InputBindings.cpp">
+      <Filter>Source Files\Platform</Filter>
+    </ClCompile>
+    <ClCompile Include="Platform\InputHID.cpp">
+      <Filter>Source Files\Platform</Filter>
     </ClCompile>
     <ClCompile Include="Core\Time.cpp">
       <Filter>Source Files\Core</Filter>
     </ClCompile>
-    <ClCompile Include="Core\Timers.cpp">
-      <Filter>Source Files\Core</Filter>
+    <ClCompile Include="Systems\AudioEmitterSystem.cpp">
+      <Filter>Source Files\Systems</Filter>
     </ClCompile>
-    <ClCompile Include="Core\Tween.cpp">
-      <Filter>Source Files\Core</Filter>
+    <ClCompile Include="Systems\Coroutines.cpp">
+      <Filter>Source Files\Systems</Filter>
     </ClCompile>
-    <ClCompile Include="Core\Profiler.cpp">
-      <Filter>Source Files\Core</Filter>
+    <ClCompile Include="Systems\Timers.cpp">
+      <Filter>Source Files\Systems</Filter>
+    </ClCompile>
+    <ClCompile Include="Systems\Tween.cpp">
+      <Filter>Source Files\Systems</Filter>
+    </ClCompile>
+    <ClCompile Include="Systems\Profiler.cpp">
+      <Filter>Source Files\Systems</Filter>
     </ClCompile>
     <ClCompile Include="Platform\Memory.cpp">
       <Filter>Source Files\Platform</Filter>
@@ -363,11 +378,11 @@
     <ClCompile Include="Core\CrashHandler.cpp">
       <Filter>Source Files\Core</Filter>
     </ClCompile>
-    <ClCompile Include="Core\DevConsole.cpp">
-      <Filter>Source Files\Core</Filter>
+    <ClCompile Include="Systems\DevConsole.cpp">
+      <Filter>Source Files\Systems</Filter>
     </ClCompile>
-    <ClCompile Include="Core\SaveSystem.cpp">
-      <Filter>Source Files\Core</Filter>
+    <ClCompile Include="Systems\SaveSystem.cpp">
+      <Filter>Source Files\Systems</Filter>
     </ClCompile>
     <ClCompile Include="Core\Settings.cpp">
       <Filter>Source Files\Core</Filter>
@@ -394,6 +409,18 @@
       <Filter>Source Files\Rendering</Filter>
     </ClCompile>
     <ClCompile Include="Rendering\Renderer.cpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\RendererGI.cpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\RendererResources.cpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\CameraSystem.cpp">
+      <Filter>Source Files\Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\SpriteSystem.cpp">
       <Filter>Source Files\Rendering</Filter>
     </ClCompile>
     <ClCompile Include="Rendering\Device.cpp">
@@ -429,6 +456,9 @@
     <ClCompile Include="Physics\Physics.cpp">
       <Filter>Source Files\Physics</Filter>
     </ClCompile>
+    <ClCompile Include="Physics\PlayerControllerSystem.cpp">
+      <Filter>Source Files\Physics</Filter>
+    </ClCompile>
     <ClCompile Include="Physics\Tilemap.cpp">
       <Filter>Source Files\Physics</Filter>
     </ClCompile>
@@ -442,6 +472,9 @@
       <Filter>Source Files\Resources</Filter>
     </ClCompile>
     <ClCompile Include="Resources\Animation.cpp">
+      <Filter>Source Files\Resources</Filter>
+    </ClCompile>
+    <ClCompile Include="Resources\AnimationSerialization.cpp">
       <Filter>Source Files\Resources</Filter>
     </ClCompile>
     <ClCompile Include="Resources\Font.cpp">
@@ -516,6 +549,9 @@
     <ClCompile Include="Rendering\UILanguage.cpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClCompile>
+    <ClCompile Include="Rendering\UILanguageCompiler.cpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClCompile>
     <ClCompile Include="Rendering\UILayout.cpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClCompile>
@@ -523,6 +559,12 @@
       <Filter>Source Files\Rendering\UI</Filter>
     </ClCompile>
     <ClCompile Include="Rendering\UIWidgets.cpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\UIColorPicker.cpp">
+      <Filter>Source Files\Rendering\UI</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\UIFieldWidgets.cpp">
       <Filter>Source Files\Rendering\UI</Filter>
     </ClCompile>
     <ClCompile Include="Core\DataWriter.cpp">

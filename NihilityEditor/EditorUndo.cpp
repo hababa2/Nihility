@@ -9,117 +9,151 @@
 
 #include <cstring>
 
-namespace
+static constexpr U32 kMaxUndoHistory = 100;
+static constexpr F64 kCoalesceWindowSec = 0.85;
+
+enum class UndoEntryKind : U8
 {
-	constexpr U32 kMaxUndoHistory = 100;
-	constexpr F64 kCoalesceWindowSec = 0.85;
+	Tiles = 0,
+	Entities
+};
 
-	enum class UndoEntryKind : U8
+struct TileUndoDelta
+{
+	I32 x = 0;
+	I32 y = 0;
+	U32 layer = 0;
+	Tile before{};
+	Tile after{};
+};
+
+struct UndoEntry
+{
+	U64 revisionId = 0;
+	UndoEntryKind kind = UndoEntryKind::Tiles;
+	String description;
+	String coalesceKey;
+	F64 timestamp = 0.0;
+
+	Vector<TileUndoDelta> tileDeltas;
+
+	Vector<U8> beforeEntityState;
+	Vector<U8> afterEntityState;
+	U32 beforeSelectedEntity = U32_MAX;
+	U32 afterSelectedEntity = U32_MAX;
+	Vector<U32> beforeSelectedEntities;
+	Vector<U32> afterSelectedEntities;
+	U32 beforeSelectedLight = U32_MAX;
+	U32 afterSelectedLight = U32_MAX;
+};
+
+static Vector<UndoEntry> gUndoStack;
+static Vector<UndoEntry> gRedoStack;
+static U64 gNextUndoRevision = 1;
+static U64 gSavedUndoRevision = 0;
+static bool gSceneDirtyManual = false;
+
+static U64 CurrentUndoRevision()
+{
+	return gUndoStack.Empty() ? 0 : gUndoStack.Back().revisionId;
+}
+
+// Active tile stroke transaction
+static bool gTileTxActive = false;
+static String gTileTxDesc;
+static Vector<TileUndoDelta> gTileTxCells;
+static Hashmap<U64, U32> gTileTxLookup;
+
+// Active entity snapshot transaction
+static bool gEntityTxActive = false;
+static String gEntityTxDesc;
+static String gEntityTxCoalesceKey;
+static Vector<U8> gEntityTxBeforeBytes;
+static U32 gEntityTxBeforeSelEntity = U32_MAX;
+static Vector<U32> gEntityTxBeforeSelEntities;
+static U32 gEntityTxBeforeSelLight = U32_MAX;
+
+static inline U64 PackTileKey(I32 x, I32 y, U32 layer) noexcept
+{
+	const U64 ux = static_cast<U64>(static_cast<U32>(x)) & 0x3FFFFFFFULL;
+	const U64 uy = static_cast<U64>(static_cast<U32>(y)) & 0x3FFFFFFFULL;
+	const U64 ul = static_cast<U64>(layer & 0xFu);
+	return (ul << 60) | (ux << 30) | uy;
+}
+
+static inline bool BytesEqual(const Vector<U8>& a, const Vector<U8>& b) noexcept
+{
+	if (a.Size() != b.Size()) { return false; }
+	if (a.Empty()) { return true; }
+	return std::memcmp(a.Data(), b.Data(), a.Size()) == 0;
+}
+
+static void RecordSingleCellBefore(I32 gx, I32 gy, U32 layer)
+{
+	if (layer >= (U32)TileLayer::Count) { return; }
+	const U64 key = PackTileKey(gx, gy, layer);
+	if (gTileTxLookup.Contains(key)) { return; }
+
+	const Tile existing = Tilemap::GetTileAtGlobal(gx, gy, layer, false);
+	gTileTxLookup[key] = static_cast<U32>(gTileTxCells.Size());
+	gTileTxCells.Push({ gx, gy, layer, existing, existing });
+}
+
+static void ApplyTileDeltas(const Vector<TileUndoDelta>& deltas, bool useBefore)
+{
+	for (const TileUndoDelta& d : deltas)
 	{
-		Tiles = 0,
-		Entities
-	};
-
-	struct TileUndoDelta
-	{
-		I32 x = 0;
-		I32 y = 0;
-		U32 layer = 0;
-		Tile before{};
-		Tile after{};
-	};
-
-	struct UndoEntry
-	{
-		UndoEntryKind kind = UndoEntryKind::Tiles;
-		String description;
-		String coalesceKey;
-		F64 timestamp = 0.0;
-
-		Vector<TileUndoDelta> tileDeltas;
-
-		Vector<U8> beforeEntityState;
-		Vector<U8> afterEntityState;
-		U32 beforeSelectedEntity = U32_MAX;
-		U32 afterSelectedEntity = U32_MAX;
-		Vector<U32> beforeSelectedEntities;
-		Vector<U32> afterSelectedEntities;
-		U32 beforeSelectedLight = U32_MAX;
-		U32 afterSelectedLight = U32_MAX;
-	};
-
-	Vector<UndoEntry> gUndoStack;
-	Vector<UndoEntry> gRedoStack;
-
-	// Active tile stroke transaction
-	bool gTileTxActive = false;
-	String gTileTxDesc;
-	Vector<TileUndoDelta> gTileTxCells;
-	Hashmap<U64, U32> gTileTxLookup;
-
-	// Active entity snapshot transaction
-	bool gEntityTxActive = false;
-	String gEntityTxDesc;
-	String gEntityTxCoalesceKey;
-	Vector<U8> gEntityTxBeforeBytes;
-	U32 gEntityTxBeforeSelEntity = U32_MAX;
-	Vector<U32> gEntityTxBeforeSelEntities;
-	U32 gEntityTxBeforeSelLight = U32_MAX;
-
-	inline U64 PackTileKey(I32 x, I32 y, U32 layer) noexcept
-	{
-		const U64 ux = static_cast<U64>(static_cast<U32>(x)) & 0x3FFFFFFFULL;
-		const U64 uy = static_cast<U64>(static_cast<U32>(y)) & 0x3FFFFFFFULL;
-		const U64 ul = static_cast<U64>(layer & 0xFu);
-		return (ul << 60) | (ux << 30) | uy;
+		Tile& dst = Tilemap::GetTileAtGlobal(d.x, d.y, d.layer, true);
+		dst = useBefore ? d.before : d.after;
 	}
+	Tilemap::MarkAllChunksDirty();
+}
 
-	inline bool BytesEqual(const Vector<U8>& a, const Vector<U8>& b) noexcept
+static void PushUndoEntry(UndoEntry&& entry)
+{
+	entry.revisionId = gNextUndoRevision++;
+	if (gUndoStack.Size() >= kMaxUndoHistory)
 	{
-		if (a.Size() != b.Size()) { return false; }
-		if (a.Empty()) { return true; }
-		return std::memcmp(a.Data(), b.Data(), a.Size()) == 0;
-	}
-
-	void RecordSingleCellBefore(I32 gx, I32 gy, U32 layer)
-	{
-		if (layer >= (U32)TileLayer::Count) { return; }
-		const U64 key = PackTileKey(gx, gy, layer);
-		if (gTileTxLookup.Contains(key)) { return; }
-
-		const Tile existing = Tilemap::GetTileAtGlobal(gx, gy, layer, false);
-		gTileTxLookup[key] = static_cast<U32>(gTileTxCells.Size());
-		gTileTxCells.Push({ gx, gy, layer, existing, existing });
-	}
-
-	void ApplyTileDeltas(const Vector<TileUndoDelta>& deltas, bool useBefore)
-	{
-		for (const TileUndoDelta& d : deltas)
+		if (gUndoStack[0].revisionId == gSavedUndoRevision)
 		{
-			Tile& dst = Tilemap::GetTileAtGlobal(d.x, d.y, d.layer, true);
-			dst = useBefore ? d.before : d.after;
+			gSavedUndoRevision = U64_MAX;
 		}
-		Tilemap::MarkAllChunksDirty();
+		gUndoStack.Remove(0);
 	}
-
-	void PushUndoEntry(UndoEntry&& entry)
-	{
-		if (gUndoStack.Size() >= kMaxUndoHistory)
-		{
-			gUndoStack.Remove(0);
-		}
-		gUndoStack.Push(Move(entry));
-		gRedoStack.Clear();
-	}
+	gUndoStack.Push(Move(entry));
+	gRedoStack.Clear();
 }
 
 bool Editor::CanUndo() { return !gUndoStack.Empty(); }
 bool Editor::CanRedo() { return !gRedoStack.Empty(); }
 
+bool Editor::IsSceneDirty()
+{
+	return gSceneDirtyManual || (CurrentUndoRevision() != gSavedUndoRevision);
+}
+
+void Editor::MarkSceneDirty()
+{
+	if (!gSceneDirtyManual)
+	{
+		gSceneDirtyManual = true;
+		RefreshButtonHighlights();
+	}
+}
+
+void Editor::MarkSceneClean()
+{
+	gSceneDirtyManual = false;
+	gSavedUndoRevision = CurrentUndoRevision();
+	RefreshButtonHighlights();
+}
+
 void Editor::ClearUndoHistory()
 {
 	gUndoStack.Clear();
 	gRedoStack.Clear();
+	gSavedUndoRevision = 0;
+	gSceneDirtyManual = false;
 	gTileTxActive = false;
 	gTileTxDesc.Clear();
 	gTileTxCells.Clear();
@@ -231,6 +265,7 @@ void Editor::EndEntityTransaction()
 			top.coalesceKey == gEntityTxCoalesceKey &&
 			(now - top.timestamp) <= kCoalesceWindowSec)
 		{
+			top.revisionId = gNextUndoRevision++;
 			top.afterEntityState = Move(afterBytes);
 			top.afterSelectedEntity = selectedEntityId;
 			top.afterSelectedEntities = selectedEntityIds;
@@ -318,7 +353,6 @@ void Editor::Undo()
 
 		draggingEntity = false;
 		draggingLight = false;
-		showAddComponentMenu = false;
 		entityPaletteDirty = true;
 		lightPaletteDirty = true;
 		hierarchyWindowDirty = true;
@@ -378,7 +412,6 @@ void Editor::Redo()
 
 		draggingEntity = false;
 		draggingLight = false;
-		showAddComponentMenu = false;
 		entityPaletteDirty = true;
 		lightPaletteDirty = true;
 		hierarchyWindowDirty = true;

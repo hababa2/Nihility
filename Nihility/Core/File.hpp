@@ -10,8 +10,6 @@
 
 #undef DeleteFile
 
-struct Project;
-
 enum class MountPoint : U32
 {
 	Engine = 0,
@@ -66,7 +64,7 @@ private:
 	static bool Initialize(StringView appName, const Path& engineRootOverride = {});
 	static void Shutdown();
 
-	static void MountProject(const Project& project);
+	static void MountProject(const Path& rootDir, const Path& assetDir, const Path& configDir, const Path& cacheDir);
 	static void UnmountProject();
 
 	static Path StripTrailingSeparators(Path p);

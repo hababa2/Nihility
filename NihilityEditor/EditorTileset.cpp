@@ -19,37 +19,34 @@
 #include <chrono>
 #include <cstdio>
 
-namespace
-{
-	constexpr F32 TopBarHeight = 44.0f;
-	constexpr F32 StatusBarHeight = 26.0f;
-	constexpr F32 ViewportPadding = 6.0f;
-	constexpr F32 PaletteHeaderHeight = 34.0f;
+static Vector<std::pair<AssetId, Entity>> visualPaletteButtons;
+static Vector<std::pair<CollisionType, Entity>> collisionPaletteButtons;
+static Vector<std::shared_ptr<Texture>> loadedTileTextures;
 
-	const Color& ColBgDark        = EditorTheme::BgDark;
-	const Color& ColSurface       = EditorTheme::Surface;
-	const Color& ColSurfaceAlt    = EditorTheme::SurfaceAlt;
-	const Color& ColBorderSubtle  = EditorTheme::BorderSubtle;
-	const Color& ColButtonIdle    = EditorTheme::ButtonIdle;
-	const Color& ColButtonActive  = EditorTheme::ButtonActive;
-	const Color& ColPlayActive    = EditorTheme::PlayActive;
-	const Color& ColPauseActive   = EditorTheme::PauseActive;
-	const Color& ColStopActive    = EditorTheme::StopActive;
-	const Color& ColTextPrimary   = EditorTheme::TextPrimary;
-	const Color& ColTextMuted     = EditorTheme::TextMuted;
-	const Color& ColSelectionGold = EditorTheme::SelectionGold;
+static Entity lightRadiusValueText;
+static Entity lightIntensityValueText;
+static Entity lightColorPreviewPanel;
+static Entity lightColorRValueText;
+static Entity lightColorGValueText;
+static Entity lightColorBValueText;
+static Vector<std::pair<U16, Entity>> tilesetTileButtons;
+static Vector<std::pair<U16, Entity>> tilesetTerrainButtons;
+static Tileset editingTileset{};
+static String editingTilesetOriginalKey;
+static U16 editingSelectedTile = 0;
+static I32 editingTerrainIndex = 0;
+static U8 editingMaskDraft = 0;
+static bool editingMaskDirty = false;
+static U32 editingTilePage = 0;
+static U32 paletteTilePage = 0;
+static Entity tilesetGridScrollViewport{};
+static Entity tilesetPropScrollViewport{};
+static F32 savedTilesetGridScrollY = 0.0f;
+static F32 savedTilesetPropScrollY = 0.0f;
+static bool tilesetPreviewNormals = false;
+static NormalMapGenOptions normGenOptions{};
 
-	inline bool IsValidWindowsFolderName(StringView name) { return EditorUI::IsValidFileName(name); }
-	inline void SetEntityHidden(Entity entity, bool hidden) { EditorUI::SetHidden(entity, hidden); }
-	inline void MarkSubtreeNoSerialization(Entity root) { EditorUI::MarkNoSerialization(root); }
-	inline void SetRectPixels(Entity entity, F32 x, F32 y, F32 w, F32 h) { EditorUI::SetRectPixels(entity, x, y, w, h); }
-	inline void SetPanelBorder(Entity entity, F32 thickness, const Color& color, F32 radius = -1.0f) { EditorUI::SetBorder(entity, thickness, color, radius); }
-	inline void SetButtonVisual(Entity btnEntity, const Color& bgColor) { EditorUI::SetButtonColor(btnEntity, bgColor); }
-	inline void SetCheckboxVisual(Entity cbEntity, bool checked) { EditorUI::SetCheckboxVisual(cbEntity, checked); }
-	inline void SetTextInputValue(Entity inputEntity, const String& value, const String& hint = "") { EditorUI::SetInputValue(inputEntity, value, hint); }
-	inline String FormatFloat(F32 value, I32 decimals = 1) { return EditorUI::FormatFloat(value, decimals); }
 
-}
 
 void Editor::ClearVisualTilePalette()
 {
@@ -69,6 +66,15 @@ void Editor::ClearVisualTilePalette()
 	tilesetTerrainButtons.Clear();
 	loadedTileTextures.Clear();
 	paletteDirty = false;
+}
+
+void Editor::ResetTilesetState()
+{
+	loadedTileTextures.Clear();
+	visualPaletteButtons.Clear();
+	tilesetTileButtons.Clear();
+	tilesetTerrainButtons.Clear();
+	collisionPaletteButtons.Clear();
 }
 
 void Editor::RebuildVisualTilePalette()
@@ -112,7 +118,7 @@ void Editor::RebuildVisualTilePalette()
 		if (!activeTileset->terrains.Empty())
 		{
 			Entity terrHdr = UI::CreateText({ { SidePad, y }, { usableW, 18_px } },
-				"AUTOTILE TERRAINS", 12_px, false, false, ColTextMuted, visualPaletteScroll.content);
+				"AUTOTILE TERRAINS", 12_px, false, false, EditorTheme::TextMuted, visualPaletteScroll.content);
 			terrHdr.AddComponent<UIIgnoreHitTest>();
 			terrHdr.AddComponent<NoSerialization>();
 			y += 22.0f;
@@ -124,12 +130,23 @@ void Editor::RebuildVisualTilePalette()
 
 				Button rowBtn = UI::CreateButton(
 					{ { SidePad, y }, { usableW, 38_px } },
-					"", ColSurfaceAlt, visualPaletteScroll.content, true, true
+					"",
+					[ti]() {
+					visualBrushMode = VisualBrushMode::TilesetTerrain;
+					selectedTerrainId = ti;
+					activeTool = EditorTool::Brush;
+					UpdatePaletteSelectionVisuals();
+					RefreshButtonHighlights();
+				},
+					EditorTheme::SurfaceAlt,
+					visualPaletteScroll.content,
+					true,
+					true
 				);
 				UIPanel& rowPanel = Registry::GetComponent<UIPanel>(rowBtn.entity.Id());
 				rowPanel.cornerRadius = 4.0f;
 				rowPanel.borderThickness = 1.5f;
-				rowPanel.borderColor = ColBorderSubtle;
+				rowPanel.borderColor = EditorTheme::BorderSubtle;
 
 				Entity iconPanel = UI::CreatePanel({ { 5_px, 5_px }, { 28_px, 28_px } }, { 1.0f, 1.0f, 1.0f, 1.0f }, rowBtn.entity);
 				iconPanel.AddComponent<UIIgnoreHitTest>();
@@ -145,20 +162,12 @@ void Editor::RebuildVisualTilePalette()
 
 				Entity nameTxt = UI::CreateText(
 					{ { 40_px, 0_px }, { Math::Max(40.0f, usableW - 46.0f), 38_px } },
-					terrain.name + modeBadge, 13_px, false, true, ColTextPrimary, rowBtn.entity
+					terrain.name + modeBadge, 13_px, false, true, EditorTheme::TextPrimary, rowBtn.entity
 				);
 				nameTxt.GetComponent<UIText>().verticalCenter = true;
 				nameTxt.AddComponent<UIIgnoreHitTest>();
 				nameTxt.AddComponent<NoSerialization>();
 
-				rowBtn.interactable.onClickName = String(FORMAT, "Palette_Terrain_", ti);
-				UI::RegisterAction(rowBtn.interactable.onClickName, [ti]() {
-					visualBrushMode = VisualBrushMode::TilesetTerrain;
-					selectedTerrainId = ti;
-					activeTool = EditorTool::Brush;
-					UpdatePaletteSelectionVisuals();
-					RefreshButtonHighlights();
-				});
 
 				tilesetTerrainButtons.Push({ ti, rowBtn.entity });
 				y += 44.0f;
@@ -168,7 +177,7 @@ void Editor::RebuildVisualTilePalette()
 		}
 
 		Entity tilesHdr = UI::CreateText({ { SidePad, y }, { usableW, 18_px } },
-			"TILESET CELLS", 12_px, false, false, ColTextMuted, visualPaletteScroll.content);
+			"TILESET CELLS", 12_px, false, false, EditorTheme::TextMuted, visualPaletteScroll.content);
 		tilesHdr.AddComponent<UIIgnoreHitTest>();
 		tilesHdr.AddComponent<NoSerialization>();
 		y += 22.0f;
@@ -184,25 +193,37 @@ void Editor::RebuildVisualTilePalette()
 
 		if (pageCount > 1)
 		{
-			Button prevPage = UI::CreateButton({ { SidePad, y }, { 26_px, 24_px } }, "<", ColButtonIdle, visualPaletteScroll.content, true, true);
-			prevPage.interactable.onClickName = "Palette_TSPagePrev";
-			UI::RegisterAction("Palette_TSPagePrev", []() {
+			UI::CreateButton(
+				{ { SidePad, y }, { 26_px, 24_px } },
+				"<",
+				[]() {
 				if (paletteTilePage > 0) { --paletteTilePage; paletteDirty = true; }
-			});
+			},
+				EditorTheme::ButtonIdle,
+				visualPaletteScroll.content,
+				true,
+				true
+			);
 
 			String pageLbl(FORMAT, "Page ", paletteTilePage + 1, "/", pageCount);
 			Entity pageTxt = UI::CreateText({ { SidePad + 30.0f, y }, { Math::Max(40.0f, usableW - 60.0f), 24_px } },
-				pageLbl, 12_px, false, true, ColTextMuted, visualPaletteScroll.content);
+				pageLbl, 12_px, false, true, EditorTheme::TextMuted, visualPaletteScroll.content);
 			pageTxt.GetComponent<UIText>().verticalCenter = true;
 			pageTxt.GetComponent<UIText>().alignment = TextAlignment::Center;
 			pageTxt.AddComponent<UIIgnoreHitTest>();
 			pageTxt.AddComponent<NoSerialization>();
 
-			Button nextPage = UI::CreateButton({ { SidePad + usableW - 26.0f, y }, { 26_px, 24_px } }, ">", ColButtonIdle, visualPaletteScroll.content, true, true);
-			nextPage.interactable.onClickName = "Palette_TSPageNext";
-			UI::RegisterAction("Palette_TSPageNext", [pageCount]() {
+			UI::CreateButton(
+				{ { SidePad + usableW - 26.0f, y }, { 26_px, 24_px } },
+				">",
+				[pageCount]() {
 				if (paletteTilePage + 1 < pageCount) { ++paletteTilePage; paletteDirty = true; }
-			});
+			},
+				EditorTheme::ButtonIdle,
+				visualPaletteScroll.content,
+				true,
+				true
+			);
 
 			y += 28.0f;
 		}
@@ -218,7 +239,18 @@ void Editor::RebuildVisualTilePalette()
 			U16 tileIdx = static_cast<U16>(idx);
 			Button cellBtn = UI::CreateButton(
 				{ { x, cy }, { CellPx, CellPx } },
-				"", { 1.0f, 1.0f, 1.0f, 1.0f }, visualPaletteScroll.content, true, true
+				"",
+				[tileIdx]() {
+				visualBrushMode = VisualBrushMode::TilesetTile;
+				selectedTilesetTileIndex = tileIdx;
+				activeTool = EditorTool::Brush;
+				UpdatePaletteSelectionVisuals();
+				RefreshButtonHighlights();
+			},
+				{ 1.0f, 1.0f, 1.0f, 1.0f },
+				visualPaletteScroll.content,
+				true,
+				true
 			);
 
 			Vector2 uvMin, uvMax;
@@ -230,21 +262,13 @@ void Editor::RebuildVisualTilePalette()
 			}
 			panel.cornerRadius = 3.0f;
 			panel.borderThickness = 1.0f;
-			panel.borderColor = ColBorderSubtle;
+			panel.borderColor = EditorTheme::BorderSubtle;
 
-			cellBtn.interactable.onClickName = String(FORMAT, "Palette_TSCell_", idx);
-			UI::RegisterAction(cellBtn.interactable.onClickName, [tileIdx]() {
-				visualBrushMode = VisualBrushMode::TilesetTile;
-				selectedTilesetTileIndex = tileIdx;
-				activeTool = EditorTool::Brush;
-				UpdatePaletteSelectionVisuals();
-				RefreshButtonHighlights();
-			});
 
 			tilesetTileButtons.Push({ tileIdx, cellBtn.entity });
 		}
 
-		MarkSubtreeNoSerialization(visualPaletteScroll.content);
+		UI::MarkNoSerialization(visualPaletteScroll.content, true);
 		UpdatePaletteSelectionVisuals();
 		return;
 	}
@@ -271,27 +295,26 @@ void Editor::RebuildVisualTilePalette()
 		const AssetId assetId = entry.id;
 		Button tileBtn = UI::CreateButton(
 			{ { x, y }, { TileSizePx, TileSizePx } },
-			"", { 1.0f, 1.0f, 1.0f, 1.0f }, visualPaletteScroll.content, true, true
+			"",
+			[assetId]() {
+				visualBrushMode = VisualBrushMode::SingleTexture;
+				selectedTextureId = assetId;
+				activeTool = EditorTool::Brush;
+				UpdatePaletteSelectionVisuals();
+				RefreshButtonHighlights();
+			},
+			{ 1.0f, 1.0f, 1.0f, 1.0f }, visualPaletteScroll.content, true, true
 		);
 
 		UIPanel& panel = Registry::GetComponent<UIPanel>(tileBtn.entity.Id());
 		panel.SetTexture(entry.id);
 		panel.cornerRadius = 4.0f;
 		panel.borderThickness = 1.5f;
-		panel.borderColor = ColBorderSubtle;
+		panel.borderColor = EditorTheme::BorderSubtle;
 
 		String idxStr(FORMAT, tileIndex);
-		tileBtn.interactable.onClickName = "Palette_Tile_Click_" + idxStr;
 		tileBtn.interactable.onHoverEnterName = "Palette_Tile_Hover_" + idxStr;
 		tileBtn.interactable.onHoverExitName = "Palette_Tile_Exit_" + idxStr;
-
-		UI::RegisterAction(tileBtn.interactable.onClickName, [assetId]() {
-			visualBrushMode = VisualBrushMode::SingleTexture;
-			selectedTextureId = assetId;
-			activeTool = EditorTool::Brush;
-			UpdatePaletteSelectionVisuals();
-			RefreshButtonHighlights();
-		});
 
 		Entity btnEntity = tileBtn.entity;
 		UI::RegisterAction(tileBtn.interactable.onHoverEnterName, [btnEntity]() {
@@ -321,13 +344,13 @@ void Editor::RebuildVisualTilePalette()
 		Entity emptyLabel = UI::CreateText(
 			{ { SidePad, 8_px }, { usableW, 60_px } },
 			"No textures yet. Drag & drop PNG/JPG files here to import, or click '+ Set' to create a tileset.",
-			14_px, true, false, ColTextMuted, visualPaletteScroll.content
+			14_px, true, false, EditorTheme::TextMuted, visualPaletteScroll.content
 		);
 		emptyLabel.AddComponent<UIIgnoreHitTest>();
 		emptyLabel.AddComponent<NoSerialization>();
 	}
 
-	MarkSubtreeNoSerialization(visualPaletteScroll.content);
+	UI::MarkNoSerialization(visualPaletteScroll.content, true);
 	UpdatePaletteSelectionVisuals();
 }
 
@@ -372,21 +395,23 @@ void Editor::RebuildCollisionPalette()
 		F32 x = SidePad + col * (btnW + Gap);
 		F32 y = 4.0f + row * (BtnH + Gap);
 
-		Button btn = UI::CreateButton({ { x, y }, { btnW, BtnH } }, defs[i].label, defs[i].color, collisionPaletteScroll.content, true, true);
-		btn.interactable.onClickName = String("Palette_Col_") + defs[i].label;
-
 		CollisionType colType = defs[i].type;
-		UI::RegisterAction(btn.interactable.onClickName, [colType]() {
-			activeCollisionType = colType;
-			activeTool = EditorTool::Brush;
-			UpdatePaletteSelectionVisuals();
-			RefreshButtonHighlights();
-		});
+		Button btn = UI::CreateButton(
+			{ { x, y }, { btnW, BtnH } },
+			defs[i].label,
+			[colType]() {
+				activeCollisionType = colType;
+				activeTool = EditorTool::Brush;
+				UpdatePaletteSelectionVisuals();
+				RefreshButtonHighlights();
+			},
+			defs[i].color, collisionPaletteScroll.content, true, true
+		);
 
 		collisionPaletteButtons.Push({ colType, btn.entity });
 	}
 
-	MarkSubtreeNoSerialization(collisionPaletteScroll.content);
+	UI::MarkNoSerialization(collisionPaletteScroll.content, true);
 	UpdatePaletteSelectionVisuals();
 }
 
@@ -396,8 +421,8 @@ void Editor::SyncRightPaletteMode()
 	const bool isEntity = (activeTool == EditorTool::Entity);
 	const bool isCollision = (activeLayer == TileLayer::Collision);
 
-	SetEntityHidden(visualPaletteRoot, isCollision);
-	SetEntityHidden(collisionPaletteRoot, !isCollision);
+	UI::SetHidden(visualPaletteRoot, isCollision);
+	UI::SetHidden(collisionPaletteRoot, !isCollision);
 
 	if (rightTilesHeaderText.Valid() && Registry::IsAlive(rightTilesHeaderText.Id()))
 	{
@@ -405,7 +430,7 @@ void Editor::SyncRightPaletteMode()
 			isCollision ? "Collision Palette" : "Tile Palette";
 	}
 
-	const I32 desiredRightTab = isEntity ? 1 : (isLight ? 2 : 0);
+	const I32 desiredRightTab = GetEditorToolDef(activeTool).rightTabIndex;
 	if (rightSidebarTabBar.root.Valid() && UI::GetActiveTab(rightSidebarTabBar.root) != desiredRightTab)
 	{
 		UI::SetActiveTab(rightSidebarTabBar.root, desiredRightTab, false);
@@ -477,11 +502,7 @@ void Editor::RebuildLightPalette()
 	if (!lightPaletteScroll.content.Valid()) { return; }
 
 	F32 savedScrollY = 0.0f;
-	if (lightPaletteScroll.viewport.Valid() && Registry::IsAlive(lightPaletteScroll.viewport.Id()) &&
-		Registry::HasComponent<UIScrollArea>(lightPaletteScroll.viewport.Id()))
-	{
-		savedScrollY = Registry::GetComponent<UIScrollArea>(lightPaletteScroll.viewport.Id()).scrollOffset.y;
-	}
+	EditorUI::SaveScrollOffset(lightPaletteScroll.viewport, savedScrollY);
 
 	UI::DestroyChildren(lightPaletteScroll.content);
 
@@ -503,9 +524,10 @@ void Editor::RebuildLightPalette()
 	const F32 usableW = Math::Max(120.0f, panelW - SidePad * 2.0f - 10.0f);
 	F32 y = 6.0f;
 
-	Button addBtn = UI::CreateButton({ { SidePad, y }, { usableW, 30_px } }, "+ Add Point Light", ColPlayActive, lightPaletteScroll.content, true, true);
-	addBtn.interactable.onClickName = "LightEd_AddCenter";
-	UI::RegisterAction("LightEd_AddCenter", []() {
+	UI::CreateButton(
+		{ { SidePad, y }, { usableW, 30_px } },
+		"+ Add Point Light",
+		[]() {
 		Vector2 spawnPos{ 128.0f, 128.0f };
 		if (cameraEntity.Valid() && Registry::IsAlive(cameraEntity.Id()))
 		{
@@ -514,28 +536,34 @@ void Editor::RebuildLightPalette()
 			spawnPos = camT.position + Vector2((F32)Renderer::TargetRenderWidth, (F32)Renderer::TargetRenderHeight) * (0.5f / zoom);
 		}
 		SpawnPointLightAt(spawnPos);
-	});
+	},
+		EditorTheme::PlayActive,
+		lightPaletteScroll.content,
+		true,
+		true
+	);
 	y += 36.0f;
 
-	Button giBtn = UI::CreateButton(
+	UI::CreateButton(
 		{ { SidePad, y }, { usableW, 26_px } },
 		isPreviewViewport ? "Back to Editor Viewport" : "Open Preview Viewport",
-		isPreviewViewport ? ColButtonActive : ColButtonIdle,
-		lightPaletteScroll.content, true, true
-	);
-	giBtn.interactable.onClickName = "LightEd_ToggleGI";
-	UI::RegisterAction("LightEd_ToggleGI", []() {
+		[]() {
 		isPreviewViewport = !isPreviewViewport;
 		UI::SetActiveTab(viewportTabBar.root, isPreviewViewport ? 1 : 0, false);
 		SyncViewportMode();
 		lightPaletteDirty = true;
-	});
+	},
+		isPreviewViewport ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle,
+		lightPaletteScroll.content,
+		true,
+		true
+	);
 	y += 32.0f;
 
 	Entity hintTxt = UI::CreateText(
 		{ { SidePad, y }, { usableW, 32_px } },
 		"LMB: Place / Drag  |  Shift: Snap\nRMB or Del: Delete light",
-		11_px, true, false, ColTextMuted, lightPaletteScroll.content
+		11_px, true, false, EditorTheme::TextMuted, lightPaletteScroll.content
 	);
 	hintTxt.AddComponent<UIIgnoreHitTest>();
 	y += 36.0f;
@@ -546,149 +574,110 @@ void Editor::RebuildLightPalette()
 		Transform2D& selTrans = Registry::GetTransform(selId);
 		PointLight& selLight = Registry::GetComponent<PointLight>(selId);
 
-		UI::CreatePanel({ { SidePad, y }, { usableW, 1_px } }, ColBorderSubtle, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreatePanel({ { SidePad, y }, { usableW, 1_px } }, EditorTheme::BorderSubtle, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 8.0f;
 
-		Entity secHdr = UI::CreateText({ { SidePad, y }, { usableW - 56.0f, 22_px } }, "SELECTED LIGHT", 12_px, false, false, ColTextMuted, lightPaletteScroll.content);
+		Entity secHdr = UI::CreateText({ { SidePad, y }, { usableW - 56.0f, 22_px } }, "SELECTED LIGHT", 12_px, false, false, EditorTheme::TextMuted, lightPaletteScroll.content);
 		secHdr.GetComponent<UIText>().verticalCenter = true;
 		secHdr.AddComponent<UIIgnoreHitTest>();
 
-		Button focusBtn = UI::CreateButton({ { SidePad + usableW - 52.0f, y }, { 52_px, 22_px } }, "Focus", ColButtonIdle, lightPaletteScroll.content, true, true);
-		focusBtn.interactable.onClickName = "LightEd_Focus";
-		UI::RegisterAction("LightEd_Focus", [selId]() {
+		UI::CreateButton(
+			{ { SidePad + usableW - 52.0f, y }, { 52_px, 22_px } },
+			"Focus",
+			[selId]() {
 			if (!Registry::IsAlive(selId) || !cameraEntity.Valid() || !Registry::IsAlive(cameraEntity.Id())) { return; }
 			Transform2D& camT = Registry::GetTransform(cameraEntity.Id());
 			F32 zoom = Math::Max(0.1f, camT.scale.x);
 			const Vector2 targetPos = Registry::GetTransform(selId).position;
 			camT.position = targetPos - Vector2((F32)Renderer::TargetRenderWidth, (F32)Renderer::TargetRenderHeight) * (0.5f / zoom);
-		});
+		},
+			EditorTheme::ButtonIdle,
+			lightPaletteScroll.content,
+			true,
+			true
+		);
 		y += 28.0f;
 
 		const F32 halfW = (usableW - 6.0f) * 0.5f;
-		UI::CreateText({ { SidePad, y }, { halfW, 15_px } }, "Pos X", 11_px, false, false, ColTextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
-		UI::CreateText({ { SidePad + halfW + 6.0f, y }, { halfW, 15_px } }, "Pos Y", 11_px, false, false, ColTextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { SidePad, y }, { halfW, 15_px } }, "Pos X", 11_px, false, false, EditorTheme::TextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { SidePad + halfW + 6.0f, y }, { halfW, 15_px } }, "Pos Y", 11_px, false, false, EditorTheme::TextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 16.0f;
 
-		lightPosXInput = UI::CreateTextInput({ { SidePad, y }, { halfW, 28_px } }, lightPaletteScroll.content, true);
-		Registry::GetComponent<UITextInput>(lightPosXInput.Id()).type = UITextInput::InputType::Float;
-		SetTextInputValue(lightPosXInput, FormatFloat(selTrans.position.x, 1), "X");
-		Registry::GetComponent<UITextInput>(lightPosXInput.Id()).onChangeName = "LightEd_PosX";
-		UI::RegisterAction("LightEd_PosX", [selId]() {
-			if (!Registry::IsAlive(selId) || !lightPosXInput.Valid() || !Registry::IsAlive(lightPosXInput.Id())) { return; }
-			const String& s = Registry::GetComponent<UITextInput>(lightPosXInput.Id()).text;
+		lightPosXInput = UI::CreateTextInput({ { SidePad, y }, { halfW, 28_px } }, [selId](const String& s) {
+			if (!Registry::IsAlive(selId)) { return; }
 			if (!s.Empty() && s != "-" && s != "." && s != "-.")
 			{
 				Registry::GetTransform(selId).position.x = (F32)std::atof(s.CStr());
 			}
-		});
+		}, {}, lightPaletteScroll.content, true);
+		Registry::GetComponent<UITextInput>(lightPosXInput.Id()).type = UITextInput::InputType::Float;
+		UI::SetTextInputText(lightPosXInput, UI::FormatFloat(selTrans.position.x, 1), "X");
 
-		lightPosYInput = UI::CreateTextInput({ { SidePad + halfW + 6.0f, y }, { halfW, 28_px } }, lightPaletteScroll.content, true);
-		Registry::GetComponent<UITextInput>(lightPosYInput.Id()).type = UITextInput::InputType::Float;
-		SetTextInputValue(lightPosYInput, FormatFloat(selTrans.position.y, 1), "Y");
-		Registry::GetComponent<UITextInput>(lightPosYInput.Id()).onChangeName = "LightEd_PosY";
-		UI::RegisterAction("LightEd_PosY", [selId]() {
-			if (!Registry::IsAlive(selId) || !lightPosYInput.Valid() || !Registry::IsAlive(lightPosYInput.Id())) { return; }
-			const String& s = Registry::GetComponent<UITextInput>(lightPosYInput.Id()).text;
+		lightPosYInput = UI::CreateTextInput({ { SidePad + halfW + 6.0f, y }, { halfW, 28_px } }, [selId](const String& s) {
+			if (!Registry::IsAlive(selId)) { return; }
 			if (!s.Empty() && s != "-" && s != "." && s != "-.")
 			{
 				Registry::GetTransform(selId).position.y = (F32)std::atof(s.CStr());
 			}
-		});
+		}, {}, lightPaletteScroll.content, true);
+		Registry::GetComponent<UITextInput>(lightPosYInput.Id()).type = UITextInput::InputType::Float;
+		UI::SetTextInputText(lightPosYInput, UI::FormatFloat(selTrans.position.y, 1), "Y");
 		y += 36.0f;
 
-		UI::CreateText({ { SidePad, y }, { usableW * 0.55f, 16_px } }, "Radius", 12_px, false, false, ColTextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
-		lightRadiusValueText = UI::CreateText({ { SidePad + usableW * 0.55f, y }, { usableW * 0.45f, 16_px } }, FormatFloat(selLight.radius, 0) + " px", 12_px, false, true, ColTextPrimary, lightPaletteScroll.content);
+		UI::CreateText({ { SidePad, y }, { usableW * 0.55f, 16_px } }, "Radius", 12_px, false, false, EditorTheme::TextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
+		lightRadiusValueText = UI::CreateText({ { SidePad + usableW * 0.55f, y }, { usableW * 0.45f, 16_px } }, UI::FormatFloat(selLight.radius, 0) + " px", 12_px, false, true, EditorTheme::TextPrimary, lightPaletteScroll.content);
 		lightRadiusValueText.GetComponent<UIText>().alignment = TextAlignment::Right;
 		lightRadiusValueText.AddComponent<UIIgnoreHitTest>();
 		y += 18.0f;
 
-		Entity radiusSlider = UI::CreateSlider({ { SidePad, y }, { usableW, 14_px } }, 8.0f, 512.0f, selLight.radius, lightPaletteScroll.content, true);
-		Registry::GetComponent<UISlider>(radiusSlider.Id()).onValueChangedName = "LightEd_Radius";
-		UI::RegisterAction("LightEd_Radius", [selId, radiusSlider]() {
-			if (!Registry::IsAlive(selId) || !Registry::HasComponent<PointLight>(selId) || !Registry::IsAlive(radiusSlider.Id())) { return; }
-			F32 v = Registry::GetComponent<UISlider>(radiusSlider.Id()).value;
+		UI::CreateSlider({ { SidePad, y }, { usableW, 14_px } }, 8.0f, 512.0f, selLight.radius, [selId](F32 v) {
+			if (!Registry::IsAlive(selId) || !Registry::HasComponent<PointLight>(selId)) { return; }
 			Registry::GetComponent<PointLight>(selId).radius = v;
 			defaultLightRadius = v;
 			if (lightRadiusValueText.Valid() && Registry::IsAlive(lightRadiusValueText.Id()))
 			{
-				Registry::GetComponent<UIText>(lightRadiusValueText.Id()).text = FormatFloat(v, 0) + " px";
+				Registry::GetComponent<UIText>(lightRadiusValueText.Id()).text = UI::FormatFloat(v, 0) + " px";
 			}
-		});
+		}, lightPaletteScroll.content, true);
 		y += 24.0f;
 
-		UI::CreateText({ { SidePad, y }, { usableW * 0.55f, 16_px } }, "Intensity", 12_px, false, false, ColTextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
-		lightIntensityValueText = UI::CreateText({ { SidePad + usableW * 0.55f, y }, { usableW * 0.45f, 16_px } }, FormatFloat(selLight.intensity, 1), 12_px, false, true, ColTextPrimary, lightPaletteScroll.content);
+		UI::CreateText({ { SidePad, y }, { usableW * 0.55f, 16_px } }, "Intensity", 12_px, false, false, EditorTheme::TextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
+		lightIntensityValueText = UI::CreateText({ { SidePad + usableW * 0.55f, y }, { usableW * 0.45f, 16_px } }, UI::FormatFloat(selLight.intensity, 1), 12_px, false, true, EditorTheme::TextPrimary, lightPaletteScroll.content);
 		lightIntensityValueText.GetComponent<UIText>().alignment = TextAlignment::Right;
 		lightIntensityValueText.AddComponent<UIIgnoreHitTest>();
 		y += 18.0f;
 
-		Entity intensitySlider = UI::CreateSlider({ { SidePad, y }, { usableW, 14_px } }, 0.1f, 50.0f, selLight.intensity, lightPaletteScroll.content, true);
-		Registry::GetComponent<UISlider>(intensitySlider.Id()).onValueChangedName = "LightEd_Intensity";
-		UI::RegisterAction("LightEd_Intensity", [selId, intensitySlider]() {
-			if (!Registry::IsAlive(selId) || !Registry::HasComponent<PointLight>(selId) || !Registry::IsAlive(intensitySlider.Id())) { return; }
-			F32 v = Registry::GetComponent<UISlider>(intensitySlider.Id()).value;
+		UI::CreateSlider({ { SidePad, y }, { usableW, 14_px } }, 0.1f, 50.0f, selLight.intensity, [selId](F32 v) {
+			if (!Registry::IsAlive(selId) || !Registry::HasComponent<PointLight>(selId)) { return; }
 			Registry::GetComponent<PointLight>(selId).intensity = v;
 			defaultLightIntensity = v;
 			if (lightIntensityValueText.Valid() && Registry::IsAlive(lightIntensityValueText.Id()))
 			{
-				Registry::GetComponent<UIText>(lightIntensityValueText.Id()).text = FormatFloat(v, 1);
+				Registry::GetComponent<UIText>(lightIntensityValueText.Id()).text = UI::FormatFloat(v, 1);
 			}
-		});
+		}, lightPaletteScroll.content, true);
 		y += 26.0f;
 
-		UI::CreateText({ { SidePad, y }, { usableW * 0.45f, 18_px } }, "Color", 12_px, false, false, ColTextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
-		lightColorPreviewPanel = UI::CreatePanel(
-			{ { SidePad + usableW * 0.45f, y }, { usableW * 0.55f, 18_px } },
-			{ selLight.color.x, selLight.color.y, selLight.color.z, 1.0f },
-			lightPaletteScroll.content
-		);
-		SetPanelBorder(lightColorPreviewPanel, 1.0f, ColBorderSubtle, 4.0f);
-		lightColorPreviewPanel.AddComponent<UIIgnoreHitTest>();
-		y += 24.0f;
+		UIPropertyLayout colorLayout{};
+		colorLayout.parent = lightPaletteScroll.content;
+		colorLayout.x = SidePad;
+		colorLayout.y = y;
+		colorLayout.width = usableW;
+		colorLayout.stacked = true;
+		colorLayout.noSerialization = true;
 
-		auto AddColorChannelSlider = [&](const char* chLabel, const String& actionName, F32 initialVal, U32 channelIdx, const Color& fillCol, Entity& outValText)
-		{
-			Entity chTxt = UI::CreateText({ { SidePad, y }, { 16_px, 16_px } }, chLabel, 12_px, false, false, ColTextMuted, lightPaletteScroll.content);
-			chTxt.GetComponent<UIText>().verticalCenter = true;
-			chTxt.AddComponent<UIIgnoreHitTest>();
-
-			const F32 sliderW = Math::Max(40.0f, usableW - 56.0f);
-			Entity sl = UI::CreateSlider({ { SidePad + 18.0f, y + 2.0f }, { sliderW, 12_px } }, 0.0f, 1.0f, initialVal, lightPaletteScroll.content, true);
-			UISlider& sComp = Registry::GetComponent<UISlider>(sl.Id());
-			if (sComp.fillEntity != U32_MAX && Registry::IsAlive(sComp.fillEntity))
-			{
-				Registry::GetComponent<UIPanel>(sComp.fillEntity).color = fillCol;
-			}
-			sComp.onValueChangedName = actionName;
-
-			outValText = UI::CreateText({ { SidePad + usableW - 34.0f, y }, { 34_px, 16_px } }, FormatFloat(initialVal, 2), 11_px, false, true, ColTextPrimary, lightPaletteScroll.content);
-			outValText.GetComponent<UIText>().alignment = TextAlignment::Right;
-			outValText.GetComponent<UIText>().verticalCenter = true;
-			outValText.AddComponent<UIIgnoreHitTest>();
-
-			Entity valTxtEntity = outValText;
-			UI::RegisterAction(actionName, [selId, sl, channelIdx, valTxtEntity]() {
-				if (!Registry::IsAlive(selId) || !Registry::HasComponent<PointLight>(selId) || !Registry::IsAlive(sl.Id())) { return; }
-				F32 v = Registry::GetComponent<UISlider>(sl.Id()).value;
+		UI::ColorField(
+			colorLayout, "Color",
+			{ selLight.color.x, selLight.color.y, selLight.color.z, 1.0f }, false,
+			"LightEd_ColorPicker",
+			[selId](const Color& col) {
+				if (!Registry::IsAlive(selId) || !Registry::HasComponent<PointLight>(selId)) { return; }
 				PointLight& pl = Registry::GetComponent<PointLight>(selId);
-				pl.color[channelIdx] = v;
+				pl.color = { col.r, col.g, col.b };
 				defaultLightColor = pl.color;
-				if (valTxtEntity.Valid() && Registry::IsAlive(valTxtEntity.Id()))
-				{
-					Registry::GetComponent<UIText>(valTxtEntity.Id()).text = FormatFloat(v, 2);
-				}
-				if (lightColorPreviewPanel.Valid() && Registry::IsAlive(lightColorPreviewPanel.Id()))
-				{
-					Registry::GetComponent<UIPanel>(lightColorPreviewPanel.Id()).color = { pl.color.x, pl.color.y, pl.color.z, 1.0f };
-				}
-			});
-			y += 22.0f;
-		};
-
-		AddColorChannelSlider("R", "LightEd_ColorR", selLight.color.x, 0, { 0.88f, 0.28f, 0.28f, 1.0f }, lightColorRValueText);
-		AddColorChannelSlider("G", "LightEd_ColorG", selLight.color.y, 1, { 0.28f, 0.82f, 0.36f, 1.0f }, lightColorGValueText);
-		AddColorChannelSlider("B", "LightEd_ColorB", selLight.color.z, 2, { 0.30f, 0.58f, 0.96f, 1.0f }, lightColorBValueText);
-		y += 4.0f;
+			}
+		);
+		y = colorLayout.y + 2.0f;
 
 		struct LightPreset { const char* name; Vector3 color; };
 		const LightPreset presets[] = {
@@ -708,20 +697,27 @@ void Editor::RebuildLightPalette()
 			F32 px = SidePad + col * (presetW + presetGap);
 			F32 py = y + row * 28.0f;
 			Vector3 colRgb = presets[p].color;
-			Button pb = UI::CreateButton({ { px, py }, { presetW, 24_px } }, presets[p].name, { colRgb.x, colRgb.y, colRgb.z, 1.0f }, lightPaletteScroll.content, true, true);
-			pb.interactable.onClickName = String(FORMAT, "LightEd_Preset_", p);
-			UI::RegisterAction(pb.interactable.onClickName, [selId, colRgb]() {
+			UI::CreateButton(
+				{ { px, py }, { presetW, 24_px } },
+				presets[p].name,
+				[selId, colRgb]() {
 				if (!Registry::IsAlive(selId) || !Registry::HasComponent<PointLight>(selId)) { return; }
 				Registry::GetComponent<PointLight>(selId).color = colRgb;
 				defaultLightColor = colRgb;
 				lightPaletteDirty = true;
-			});
+			},
+				{ colRgb.x, colRgb.y, colRgb.z, 1.0f },
+				lightPaletteScroll.content,
+				true,
+				true
+			);
 		}
 		y += 62.0f;
 
-		Button dupBtn = UI::CreateButton({ { SidePad, y }, { halfW, 28_px } }, "Duplicate", ColButtonIdle, lightPaletteScroll.content, true, true);
-		dupBtn.interactable.onClickName = "LightEd_Duplicate";
-		UI::RegisterAction("LightEd_Duplicate", [selId]() {
+		UI::CreateButton(
+			{ { SidePad, y }, { halfW, 28_px } },
+			"Duplicate",
+			[selId]() {
 			if (!Registry::IsAlive(selId) || !Registry::HasComponent<PointLight>(selId)) { return; }
 			const Vector2 pos = Registry::GetTransform(selId).position + Vector2(Tilemap::UnitSize(), 0.0f);
 			const PointLight src = Registry::GetComponent<PointLight>(selId);
@@ -729,21 +725,32 @@ void Editor::RebuildLightPalette()
 			defaultLightRadius = src.radius;
 			defaultLightIntensity = src.intensity;
 			SpawnPointLightAt(pos);
-		});
+		},
+			EditorTheme::ButtonIdle,
+			lightPaletteScroll.content,
+			true,
+			true
+		);
 
-		Button delBtn = UI::CreateButton({ { SidePad + halfW + 6.0f, y }, { halfW, 28_px } }, "Delete", ColStopActive, lightPaletteScroll.content, true, true);
-		delBtn.interactable.onClickName = "LightEd_DeleteSelected";
-		UI::RegisterAction("LightEd_DeleteSelected", [selId]() {
+		UI::CreateButton(
+			{ { SidePad + halfW + 6.0f, y }, { halfW, 28_px } },
+			"Delete",
+			[selId]() {
 			DeletePointLight(selId);
-		});
+		},
+			EditorTheme::StopActive,
+			lightPaletteScroll.content,
+			true,
+			true
+		);
 		y += 36.0f;
 	}
 
-	UI::CreatePanel({ { SidePad, y }, { usableW, 1_px } }, ColBorderSubtle, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreatePanel({ { SidePad, y }, { usableW, 1_px } }, EditorTheme::BorderSubtle, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 8.0f;
 
 	String listHdr(FORMAT, "SCENE LIGHTS (", lightCount, ")");
-	UI::CreateText({ { SidePad, y }, { usableW, 18_px } }, listHdr, 12_px, false, false, ColTextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreateText({ { SidePad, y }, { usableW, 18_px } }, listHdr, 12_px, false, false, EditorTheme::TextMuted, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 22.0f;
 
 	if (lightCount == 0)
@@ -751,7 +758,7 @@ void Editor::RebuildLightPalette()
 		Entity emptyTxt = UI::CreateText(
 			{ { SidePad, y }, { usableW, 52_px } },
 			"No lights in scene.\nScene renders fullbright until at least one point light is placed.",
-			12_px, true, false, ColTextMuted, lightPaletteScroll.content
+			12_px, true, false, EditorTheme::TextMuted, lightPaletteScroll.content
 		);
 		emptyTxt.AddComponent<UIIgnoreHitTest>();
 		y += 56.0f;
@@ -767,43 +774,48 @@ void Editor::RebuildLightPalette()
 
 			Button rowBtn = UI::CreateButton(
 				{ { SidePad, y }, { usableW - 28.0f, 30_px } },
-				"", isSel ? ColButtonActive : ColSurfaceAlt, lightPaletteScroll.content, true, true
+				"",
+				[id]() {
+				selectedLightEntity = id;
+				lightPaletteDirty = true;
+			},
+				isSel ? EditorTheme::ButtonActive : EditorTheme::SurfaceAlt,
+				lightPaletteScroll.content,
+				true,
+				true
 			);
-			SetPanelBorder(rowBtn.entity, isSel ? 1.5f : 1.0f, isSel ? ColSelectionGold : ColBorderSubtle, 4.0f);
+			UI::SetBorder(rowBtn.entity, isSel ? 1.5f : 1.0f, isSel ? EditorTheme::SelectionGold : EditorTheme::BorderSubtle, 4.0f);
 
 			Entity dot = UI::CreatePanel({ { 6_px, 8_px }, { 14_px, 14_px } }, { pl.color.x, pl.color.y, pl.color.z, 1.0f }, rowBtn.entity);
-			SetPanelBorder(dot, 1.0f, ColBorderSubtle, 7.0f);
+			UI::SetBorder(dot, 1.0f, EditorTheme::BorderSubtle, 7.0f);
 			dot.AddComponent<UIIgnoreHitTest>();
 
-			String rowLbl(FORMAT, "Light #", i + 1, "  (", FormatFloat(trans.position.x, 0), ", ", FormatFloat(trans.position.y, 0), ")");
-			Entity txt = UI::CreateText({ { 26_px, 0_px }, { Math::Max(40.0f, usableW - 60.0f), 30_px } }, rowLbl, 12_px, false, true, ColTextPrimary, rowBtn.entity);
+			String rowLbl(FORMAT, "Light #", i + 1, "  (", UI::FormatFloat(trans.position.x, 0), ", ", UI::FormatFloat(trans.position.y, 0), ")");
+			Entity txt = UI::CreateText({ { 26_px, 0_px }, { Math::Max(40.0f, usableW - 60.0f), 30_px } }, rowLbl, 12_px, false, true, EditorTheme::TextPrimary, rowBtn.entity);
 			txt.GetComponent<UIText>().verticalCenter = true;
 			txt.AddComponent<UIIgnoreHitTest>();
 
-			rowBtn.interactable.onClickName = String(FORMAT, "LightEd_Sel_", i);
-			UI::RegisterAction(rowBtn.interactable.onClickName, [id]() {
-				selectedLightEntity = id;
-				lightPaletteDirty = true;
-			});
 
-			Button xBtn = UI::CreateButton({ { SidePad + usableW - 24.0f, y + 2.0f }, { 24_px, 26_px } }, "x", { 0.36f, 0.20f, 0.22f, 1.0f }, lightPaletteScroll.content, true, true);
-			xBtn.interactable.onClickName = String(FORMAT, "LightEd_Del_", i);
-			UI::RegisterAction(xBtn.interactable.onClickName, [id]() {
+			UI::CreateButton(
+				{ { SidePad + usableW - 24.0f, y + 2.0f }, { 24_px, 26_px } },
+				"x",
+				[id]() {
 				DeletePointLight(id);
-			});
+			},
+				{ 0.36f, 0.20f, 0.22f, 1.0f },
+				lightPaletteScroll.content,
+				true,
+				true
+			);
 
 			y += 35.0f;
 		}
 	}
 
 	UI::CreateContainer({ { SidePad, y }, { usableW, 8_px } }, lightPaletteScroll.content).AddComponent<UIIgnoreHitTest>();
-	MarkSubtreeNoSerialization(lightPaletteScroll.content);
+	UI::MarkNoSerialization(lightPaletteScroll.content, true);
 
-	if (savedScrollY != 0.0f && lightPaletteScroll.viewport.Valid() && Registry::IsAlive(lightPaletteScroll.viewport.Id()) &&
-		Registry::HasComponent<UIScrollArea>(lightPaletteScroll.viewport.Id()))
-	{
-		Registry::GetComponent<UIScrollArea>(lightPaletteScroll.viewport.Id()).scrollOffset.y = savedScrollY;
-	}
+	EditorUI::RestoreScrollOffset(lightPaletteScroll.viewport, savedScrollY);
 }
 
 void Editor::SubmitEditorLightGizmos()
@@ -820,28 +832,8 @@ void Editor::SubmitEditorLightGizmos()
 		camZoom = Math::Max(0.1f, Registry::GetTransform(cameraEntity.Id()).scale.x);
 	}
 
-	const U32 whiteSlot = Resources::GetDefaultWhiteBindlessIndex();
 	const bool lightToolActive = (activeTool == EditorTool::Light);
-
-	auto SubmitQuad = [&](const Vector2& pos, const Vector2& size, F32 rotation, const Vector4& color, U32 zIndex)
-	{
-		Matrix4 model = Matrix4::Translate(Matrix4(1.0f), Vector3(pos, 0.0f));
-		if (rotation != 0.0f)
-		{
-			model = Matrix4::RotateRadians(model, rotation, Vector3(0.0f, 0.0f, 1.0f));
-		}
-		model = Matrix4::Scale(model, Vector3(size, 1.0f));
-
-		SpriteData data{};
-		data.model = model;
-		data.color = color;
-		data.uvRect = { 0.0f, 0.0f, 1.0f, 1.0f };
-		data.textureIndex = whiteSlot;
-		data.normalTextureIndex = Renderer::InvalidBindlessIndex;
-		data.zIndex = zIndex;
-		data.castShadow = 0;
-		Renderer::SubmitSprite(data);
-	};
+	auto SubmitQuad = EditorUI::SubmitWorldQuad;
 
 	for (U32 i = 0; i < lightCount; ++i)
 	{
@@ -855,7 +847,7 @@ void Editor::SubmitEditorLightGizmos()
 		const F32 coreSz = 4.0f / camZoom;
 
 		Vector4 borderCol = isSelected
-			? Vector4(ColSelectionGold.r, ColSelectionGold.g, ColSelectionGold.b, 1.0f)
+			? Vector4(EditorTheme::SelectionGold.r, EditorTheme::SelectionGold.g, EditorTheme::SelectionGold.b, 1.0f)
 			: Vector4(0.08f, 0.08f, 0.11f, lightToolActive ? 0.95f : 0.72f);
 
 		SubmitQuad(pos, { outerSz, outerSz }, 0.785398f, borderCol, 9000);
@@ -885,25 +877,25 @@ void Editor::UpdatePaletteSelectionVisuals()
 	for (const auto& [assetId, entity] : visualPaletteButtons)
 	{
 		bool selected = (visualBrushMode == VisualBrushMode::SingleTexture && assetId == selectedTextureId);
-		SetPanelBorder(entity, selected ? 2.5f : 1.0f, selected ? ColSelectionGold : ColBorderSubtle);
+		UI::SetBorder(entity, selected ? 2.5f : 1.0f, selected ? EditorTheme::SelectionGold : EditorTheme::BorderSubtle);
 	}
 
 	for (const auto& [tileIdx, entity] : tilesetTileButtons)
 	{
 		bool selected = (visualBrushMode == VisualBrushMode::TilesetTile && tileIdx == selectedTilesetTileIndex);
-		SetPanelBorder(entity, selected ? 2.5f : 1.0f, selected ? ColSelectionGold : ColBorderSubtle);
+		UI::SetBorder(entity, selected ? 2.5f : 1.0f, selected ? EditorTheme::SelectionGold : EditorTheme::BorderSubtle);
 	}
 
 	for (const auto& [terrId, entity] : tilesetTerrainButtons)
 	{
 		bool selected = (visualBrushMode == VisualBrushMode::TilesetTerrain && terrId == selectedTerrainId);
-		SetPanelBorder(entity, selected ? 2.5f : 1.5f, selected ? ColSelectionGold : ColBorderSubtle);
+		UI::SetBorder(entity, selected ? 2.5f : 1.5f, selected ? EditorTheme::SelectionGold : EditorTheme::BorderSubtle);
 	}
 
 	for (const auto& [colType, entity] : collisionPaletteButtons)
 	{
 		bool selected = (colType == activeCollisionType);
-		SetPanelBorder(entity, selected ? 2.5f : 1.0f, selected ? ColSelectionGold : ColBorderSubtle);
+		UI::SetBorder(entity, selected ? 2.5f : 1.0f, selected ? EditorTheme::SelectionGold : EditorTheme::BorderSubtle);
 	}
 }
 
@@ -964,13 +956,6 @@ void Editor::OpenTilesetEditor(bool createNew)
 {
 	if (!ProjectManager::HasActiveProject()) { return; }
 
-	SetEntityHidden(saveMenuBackdrop, true);
-	SetEntityHidden(loadMenuBackdrop, true);
-	SetEntityHidden(projectSettingsBackdrop, true);
-	SetEntityHidden(exportMenuBackdrop, true);
-	SetEntityHidden(importMenuBackdrop, true);
-	SetEntityHidden(prefabEditorBackdrop, true);
-	SetEntityHidden(animatorEditorBackdrop, true);
 
 	if (!createNew && activeTilesetId != InvalidAssetId)
 	{
@@ -1033,11 +1018,10 @@ void Editor::OpenTilesetEditor(bool createNew)
 		editingTileset.terrains[editingTerrainIndex].TryFindMaskForTile(editingSelectedTile, editingMaskDraft);
 	}
 
-	SetEntityHidden(tilesetEditorBackdrop, false);
-	tilesetEditorDirty = true;
+	EditorModalManager::Open(EditorModalId::TilesetEditor);
 }
 
-void Editor::CommitEditingMaskDraft()
+static void CommitEditingMaskDraft()
 {
 	if (editingTerrainIndex < 0 || editingTerrainIndex >= (I32)editingTileset.terrains.Size())
 	{
@@ -1057,40 +1041,21 @@ void Editor::CommitEditingMaskDraft()
 
 void Editor::BuildTilesetEditorModal()
 {
-	tilesetEditorDirty = false;
-
-	if (tilesetGridScrollViewport.Valid() && Registry::IsAlive(tilesetGridScrollViewport.Id()) &&
-		Registry::HasComponent<UIScrollArea>(tilesetGridScrollViewport.Id()))
-	{
-		savedTilesetGridScrollY = Registry::GetComponent<UIScrollArea>(tilesetGridScrollViewport.Id()).scrollOffset.y;
-	}
-	if (tilesetPropScrollViewport.Valid() && Registry::IsAlive(tilesetPropScrollViewport.Id()) &&
-		Registry::HasComponent<UIScrollArea>(tilesetPropScrollViewport.Id()))
-	{
-		savedTilesetPropScrollY = Registry::GetComponent<UIScrollArea>(tilesetPropScrollViewport.Id()).scrollOffset.y;
-	}
+	EditorUI::SaveScrollOffset(tilesetGridScrollViewport, savedTilesetGridScrollY);
+	EditorUI::SaveScrollOffset(tilesetPropScrollViewport, savedTilesetPropScrollY);
 	tilesetGridScrollViewport = {};
 	tilesetPropScrollViewport = {};
 
-	UI::DestroyChildren(tilesetEditorBackdrop);
-	if (!ProjectManager::HasActiveProject()) { return; }
+	if (!ProjectManager::HasActiveProject()) { EditorModalManager::Close(); return; }
 
-	Vector2 vp = UI::WindowSize();
-	F32 cardW = Math::Clamp(vp.x - 32.0f, 620.0f, 880.0f);
-	F32 cardH = Math::Clamp(vp.y - 36.0f, 460.0f, 640.0f);
-	F32 pad = 16.0f;
-
-	tilesetEditorCard = UI::CreatePanel(
-		{ { (vp.x - cardW) * 0.5f, (vp.y - cardH) * 0.5f }, { cardW, cardH } },
-		ColSurfaceAlt, tilesetEditorBackdrop
+	EditorUI::ModalFrame mf = EditorUI::BeginModal(
+		EditorModalManager::Backdrop(), "Tileset & Autotile Editor",
+		620.0f, 880.0f, 460.0f, 640.0f, 16.0f, 20.0f, 36.0f
 	);
-	SetPanelBorder(tilesetEditorCard, 1.0f, ColBorderSubtle, 8.0f);
-
-	Entity title = UI::CreateText(
-		{ { pad, 12_px }, { cardW - pad * 2.0f, 26_px } },
-		"Tileset & Autotile Editor", 20_px, false, false, ColTextPrimary, tilesetEditorCard
-	);
-	title.AddComponent<UIIgnoreHitTest>();
+	Entity tilesetEditorCard = mf.card;
+	const F32 cardW = mf.cardW;
+	const F32 cardH = mf.cardH;
+	const F32 pad = mf.pad;
 
 	const F32 bodyTop = 46.0f;
 	const F32 footerH = 48.0f;
@@ -1099,8 +1064,8 @@ void Editor::BuildTilesetEditorModal()
 	const F32 rightW = (cardW - pad * 3.0f) - leftW;
 	const F32 rightX = pad * 2.0f + leftW;
 
-	Entity gridBox = UI::CreatePanel({ { pad, bodyTop }, { leftW, bodyH } }, ColSurface, tilesetEditorCard);
-	SetPanelBorder(gridBox, 1.0f, ColBorderSubtle, 5.0f);
+	Entity gridBox = UI::CreatePanel({ { pad, bodyTop }, { leftW, bodyH } }, EditorTheme::Surface, tilesetEditorCard);
+	UI::SetBorder(gridBox, 1.0f, EditorTheme::BorderSubtle, 5.0f);
 
 	std::shared_ptr<Texture> editingTex = nullptr;
 	if (editingTileset.textureId != InvalidAssetId)
@@ -1119,35 +1084,44 @@ void Editor::BuildTilesetEditorModal()
 	if (pageCount > 1)
 	{
 		gridScrollTop = 32.0f;
-		Button prevPageBtn = UI::CreateButton({ { 8_px, 4_px }, { 28_px, 24_px } }, "<", ColButtonIdle, gridBox, true, true);
-		prevPageBtn.interactable.onClickName = "TSEdit_PagePrev";
-		UI::RegisterAction("TSEdit_PagePrev", []() {
-			if (editingTilePage > 0) { --editingTilePage; savedTilesetGridScrollY = 0.0f; tilesetEditorDirty = true; }
-		});
+		UI::CreateButton(
+			{ { 8_px, 4_px }, { 28_px, 24_px } },
+			"<",
+			[]() {
+			if (editingTilePage > 0) { --editingTilePage; savedTilesetGridScrollY = 0.0f; EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); }
+		},
+			EditorTheme::ButtonIdle,
+			gridBox,
+			true,
+			true
+		);
 
 		String pageInfo(FORMAT, "Page ", editingTilePage + 1, "/", pageCount,
 			"  (#", pageStart, "-", (pageEnd > 0 ? pageEnd - 1 : 0), ")");
 		Entity pageLbl = UI::CreateText({ { 40_px, 4_px }, { Math::Max(60.0f, leftW - 80.0f), 24_px } },
-			pageInfo, 12_px, false, true, ColTextMuted, gridBox);
+			pageInfo, 12_px, false, true, EditorTheme::TextMuted, gridBox);
 		pageLbl.GetComponent<UIText>().verticalCenter = true;
 		pageLbl.GetComponent<UIText>().alignment = TextAlignment::Center;
 		pageLbl.AddComponent<UIIgnoreHitTest>();
 
-		Button nextPageBtn = UI::CreateButton({ { leftW - 36.0f, 4_px }, { 28_px, 24_px } }, ">", ColButtonIdle, gridBox, true, true);
-		nextPageBtn.interactable.onClickName = "TSEdit_PageNext";
-		UI::RegisterAction("TSEdit_PageNext", [pageCount]() {
-			if (editingTilePage + 1 < pageCount) { ++editingTilePage; savedTilesetGridScrollY = 0.0f; tilesetEditorDirty = true; }
-		});
+		UI::CreateButton(
+			{ { leftW - 36.0f, 4_px }, { 28_px, 24_px } },
+			">",
+			[pageCount]() {
+			if (editingTilePage + 1 < pageCount) { ++editingTilePage; savedTilesetGridScrollY = 0.0f; EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); }
+		},
+			EditorTheme::ButtonIdle,
+			gridBox,
+			true,
+			true
+		);
 	}
 
 	ScrollAreaEntities gridScroll = UI::CreateScrollArea(
 		{ { 0_px, gridScrollTop }, { 100_pw, Math::Max(40.0f, bodyH - gridScrollTop) } }, gridBox, true
 	);
 	tilesetGridScrollViewport = gridScroll.viewport;
-	if (savedTilesetGridScrollY != 0.0f)
-	{
-		Registry::GetComponent<UIScrollArea>(gridScroll.viewport.Id()).scrollOffset.y = savedTilesetGridScrollY;
-	}
+	EditorUI::RestoreScrollOffset(gridScroll.viewport, savedTilesetGridScrollY);
 
 	const U32 tsCols = Math::Max(1u, editingTileset.columns);
 	constexpr F32 GridGap = 4.0f;
@@ -1169,7 +1143,20 @@ void Editor::BuildTilesetEditorModal()
 		F32 cx = GridPad + c * (cellSize + GridGap);
 		F32 cy = 4.0f + r * (cellSize + GridGap);
 
-		Button cell = UI::CreateButton({ { cx, cy }, { cellSize, cellSize } }, "", { 1.0f, 1.0f, 1.0f, 1.0f }, gridScroll.content, true, true);
+		Button cell = UI::CreateButton({ { cx, cy }, { cellSize, cellSize } }, "", [idx]() {
+			if (editingMaskDirty && idx != editingSelectedTile)
+			{
+				CommitEditingMaskDraft();
+			}
+			editingSelectedTile = idx;
+			editingMaskDraft = 0;
+			editingMaskDirty = false;
+			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
+			{
+				editingTileset.terrains[editingTerrainIndex].TryFindMaskForTile(idx, editingMaskDraft);
+			}
+			EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+		}, { 1.0f, 1.0f, 1.0f, 1.0f }, gridScroll.content, true, true);
 		UIPanel& p = Registry::GetComponent<UIPanel>(cell.entity.Id());
 		const AssetId previewTexId = (tilesetPreviewNormals && editingTileset.normalTextureId != InvalidAssetId)
 			? editingTileset.normalTextureId
@@ -1189,7 +1176,7 @@ void Editor::BuildTilesetEditorModal()
 		if (idx == editingSelectedTile)
 		{
 			p.borderThickness = 2.5f;
-			p.borderColor = ColSelectionGold;
+			p.borderColor = EditorTheme::SelectionGold;
 		}
 		else if (mappedInTerrain)
 		{
@@ -1204,50 +1191,26 @@ void Editor::BuildTilesetEditorModal()
 		else
 		{
 			p.borderThickness = 1.0f;
-			p.borderColor = ColBorderSubtle;
+			p.borderColor = EditorTheme::BorderSubtle;
 		}
-
-		cell.interactable.onClickName = String(FORMAT, "TSEdit_Cell_", i);
-		UI::RegisterAction(cell.interactable.onClickName, [idx]() {
-			if (editingMaskDirty && idx != editingSelectedTile)
-			{
-				CommitEditingMaskDraft();
-			}
-			editingSelectedTile = idx;
-			editingMaskDraft = 0;
-			editingMaskDirty = false;
-			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
-			{
-				editingTileset.terrains[editingTerrainIndex].TryFindMaskForTile(idx, editingMaskDraft);
-			}
-			tilesetEditorDirty = true;
-		});
 	}
 
-	Entity propBox = UI::CreatePanel({ { rightX, bodyTop }, { rightW, bodyH } }, ColSurface, tilesetEditorCard);
-	SetPanelBorder(propBox, 1.0f, ColBorderSubtle, 5.0f);
+	Entity propBox = UI::CreatePanel({ { rightX, bodyTop }, { rightW, bodyH } }, EditorTheme::Surface, tilesetEditorCard);
+	UI::SetBorder(propBox, 1.0f, EditorTheme::BorderSubtle, 5.0f);
 	ScrollAreaEntities propScroll = UI::CreateScrollArea({ { 0_px, 0_px }, { 100_pw, 100_ph } }, propBox, true);
 	tilesetPropScrollViewport = propScroll.viewport;
-	if (savedTilesetPropScrollY != 0.0f)
-	{
-		Registry::GetComponent<UIScrollArea>(propScroll.viewport.Id()).scrollOffset.y = savedTilesetPropScrollY;
-	}
+	EditorUI::RestoreScrollOffset(propScroll.viewport, savedTilesetPropScrollY);
 
 	const F32 propPad = 10.0f;
 	const F32 propW = Math::Max(140.0f, rightW - propPad * 2.0f - 10.0f);
 	F32 y = 4.0f;
 
-	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Tileset Name", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Tileset Name", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 18.0f;
-	Entity tsNameInput = UI::CreateTextInput({ { propPad, y }, { propW, 30_px } }, propScroll.content, true);
-	SetTextInputValue(tsNameInput, editingTileset.name, "Tileset name...");
-	Registry::GetComponent<UITextInput>(tsNameInput.Id()).onChangeName = "TSEdit_NameChanged";
-	UI::RegisterAction("TSEdit_NameChanged", [tsNameInput]() {
-		if (Registry::IsAlive(tsNameInput.Id()))
-		{
-			editingTileset.name = Registry::GetComponent<UITextInput>(tsNameInput.Id()).text;
-		}
-	});
+	Entity tsNameInput = UI::CreateTextInput({ { propPad, y }, { propW, 30_px } }, [](const String& txt) {
+		editingTileset.name = txt;
+	}, {}, propScroll.content, true);
+	UI::SetTextInputText(tsNameInput, editingTileset.name, "Tileset name...");
 	y += 38.0f;
 
 	Vector<AssetEntry> textures = AssetRegistry::GetAssetsByType(AssetType::Texture);
@@ -1257,12 +1220,13 @@ void Editor::BuildTilesetEditorModal()
 		texLabel.Append(" (", editingTex->Width(), "x", editingTex->Height(), ")");
 	}
 
-	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Sprite Sheet Texture", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Sprite Sheet Texture", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 18.0f;
 
-	Button prevTexBtn = UI::CreateButton({ { propPad, y }, { 26_px, 26_px } }, "<", ColButtonIdle, propScroll.content, true, true);
-	prevTexBtn.interactable.onClickName = "TSEdit_PrevTex";
-	UI::RegisterAction("TSEdit_PrevTex", []() {
+	UI::CreateButton(
+		{ { propPad, y }, { 26_px, 26_px } },
+		"<",
+		[]() {
 		Vector<AssetEntry> texs = AssetRegistry::GetAssetsByType(AssetType::Texture);
 		if (texs.Empty()) { return; }
 		I32 idx = 0;
@@ -1276,18 +1240,24 @@ void Editor::BuildTilesetEditorModal()
 		editingTileset.RecomputeGridFromTexture();
 		editingSelectedTile = 0;
 		editingTilePage = 0;
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::ButtonIdle,
+		propScroll.content,
+		true,
+		true
+	);
 
 	Entity texNameTxt = UI::CreateText({ { propPad + 30.0f, y }, { Math::Max(60.0f, propW - 60.0f), 26_px } },
-		texLabel, 12_px, false, true, ColTextPrimary, propScroll.content);
+		texLabel, 12_px, false, true, EditorTheme::TextPrimary, propScroll.content);
 	texNameTxt.GetComponent<UIText>().verticalCenter = true;
 	texNameTxt.GetComponent<UIText>().alignment = TextAlignment::Center;
 	texNameTxt.AddComponent<UIIgnoreHitTest>();
 
-	Button nextTexBtn = UI::CreateButton({ { propPad + propW - 26.0f, y }, { 26_px, 26_px } }, ">", ColButtonIdle, propScroll.content, true, true);
-	nextTexBtn.interactable.onClickName = "TSEdit_NextTex";
-	UI::RegisterAction("TSEdit_NextTex", []() {
+	UI::CreateButton(
+		{ { propPad + propW - 26.0f, y }, { 26_px, 26_px } },
+		">",
+		[]() {
 		Vector<AssetEntry> texs = AssetRegistry::GetAssetsByType(AssetType::Texture);
 		if (texs.Empty()) { return; }
 		I32 idx = 0;
@@ -1301,23 +1271,29 @@ void Editor::BuildTilesetEditorModal()
 		editingTileset.RecomputeGridFromTexture();
 		editingSelectedTile = 0;
 		editingTilePage = 0;
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::ButtonIdle,
+		propScroll.content,
+		true,
+		true
+	);
 	y += 34.0f;
 
 	String normLabel = editingTileset.normalTextureKey.Empty() ? "(None - Flat Normal)" : editingTileset.normalTextureKey;
-	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Normal Map Sheet (Optional)", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Normal Map Sheet (Optional)", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 18.0f;
 
-	Button prevNormBtn = UI::CreateButton({ { propPad, y }, { 26_px, 26_px } }, "<", ColButtonIdle, propScroll.content, true, true);
-	prevNormBtn.interactable.onClickName = "TSEdit_PrevNorm";
-	UI::RegisterAction("TSEdit_PrevNorm", []() {
+	UI::CreateButton(
+		{ { propPad, y }, { 26_px, 26_px } },
+		"<",
+		[]() {
 		Vector<AssetEntry> texs = AssetRegistry::GetAssetsByType(AssetType::Texture);
 		if (texs.Empty())
 		{
 			editingTileset.normalTextureKey.Clear();
 			editingTileset.normalTextureId = InvalidAssetId;
-			tilesetEditorDirty = true;
+			EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			return;
 		}
 		I32 total = (I32)texs.Size() + 1;
@@ -1341,24 +1317,30 @@ void Editor::BuildTilesetEditorModal()
 			editingTileset.normalTextureId = texs[cur - 1].id;
 			Resources::Load<Texture>(editingTileset.normalTextureId);
 		}
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::ButtonIdle,
+		propScroll.content,
+		true,
+		true
+	);
 
 	Entity normNameTxt = UI::CreateText({ { propPad + 30.0f, y }, { Math::Max(60.0f, propW - 60.0f), 26_px } },
-		normLabel, 12_px, false, true, editingTileset.normalTextureId != InvalidAssetId ? ColTextPrimary : ColTextMuted, propScroll.content);
+		normLabel, 12_px, false, true, editingTileset.normalTextureId != InvalidAssetId ? EditorTheme::TextPrimary : EditorTheme::TextMuted, propScroll.content);
 	normNameTxt.GetComponent<UIText>().verticalCenter = true;
 	normNameTxt.GetComponent<UIText>().alignment = TextAlignment::Center;
 	normNameTxt.AddComponent<UIIgnoreHitTest>();
 
-	Button nextNormBtn = UI::CreateButton({ { propPad + propW - 26.0f, y }, { 26_px, 26_px } }, ">", ColButtonIdle, propScroll.content, true, true);
-	nextNormBtn.interactable.onClickName = "TSEdit_NextNorm";
-	UI::RegisterAction("TSEdit_NextNorm", []() {
+	UI::CreateButton(
+		{ { propPad + propW - 26.0f, y }, { 26_px, 26_px } },
+		">",
+		[]() {
 		Vector<AssetEntry> texs = AssetRegistry::GetAssetsByType(AssetType::Texture);
 		if (texs.Empty())
 		{
 			editingTileset.normalTextureKey.Clear();
 			editingTileset.normalTextureId = InvalidAssetId;
-			tilesetEditorDirty = true;
+			EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			return;
 		}
 		I32 total = (I32)texs.Size() + 1;
@@ -1382,73 +1364,77 @@ void Editor::BuildTilesetEditorModal()
 			editingTileset.normalTextureId = texs[cur - 1].id;
 			Resources::Load<Texture>(editingTileset.normalTextureId);
 		}
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::ButtonIdle,
+		propScroll.content,
+		true,
+		true
+	);
 	y += 32.0f;
 
-	Entity genBox = UI::CreatePanel({ { propPad, y }, { propW, 174_px } }, ColSurfaceAlt, propScroll.content);
-	SetPanelBorder(genBox, 1.0f, ColBorderSubtle, 4.0f);
+	Entity genBox = UI::CreatePanel({ { propPad, y }, { propW, 174_px } }, EditorTheme::SurfaceAlt, propScroll.content);
+	UI::SetBorder(genBox, 1.0f, EditorTheme::BorderSubtle, 4.0f);
 
 	const F32 gx = 8.0f;
 	const F32 gw = Math::Max(100.0f, propW - 16.0f);
 	F32 gy = 6.0f;
 
-	UI::CreateText({ { gx, gy }, { gw, 16_px } }, "Generate Normal Map (Color & Shading)", 12_px, false, false, ColTextPrimary, genBox).AddComponent<UIIgnoreHitTest>();
+	UI::CreateText({ { gx, gy }, { gw, 16_px } }, "Generate Normal Map (Color & Shading)", 12_px, false, false, EditorTheme::TextPrimary, genBox).AddComponent<UIIgnoreHitTest>();
 	gy += 20.0f;
 
-	auto AddNormStepper = [&](const char* label, const String& valueStr, const char* decAction, const char* incAction, Function<void()> onDec, Function<void()> onInc)
+	auto AddNormStepper = [&](const char* label, const String& valueStr, Function<void()> onDec, Function<void()> onInc)
 	{
-		Entity lbl = UI::CreateText({ { gx, gy }, { Math::Max(60.0f, gw - 104.0f), 22_px } }, label, 11_px, false, true, ColTextMuted, genBox);
+		Entity lbl = UI::CreateText({ { gx, gy }, { Math::Max(60.0f, gw - 104.0f), 22_px } }, label, 11_px, false, true, EditorTheme::TextMuted, genBox);
 		lbl.GetComponent<UIText>().verticalCenter = true;
 		lbl.AddComponent<UIIgnoreHitTest>();
 
-		Button decBtn = UI::CreateButton({ { gx + gw - 100.0f, gy }, { 24_px, 22_px } }, "-", ColButtonIdle, genBox, true, true);
-		decBtn.interactable.onClickName = decAction;
-		UI::RegisterAction(decAction, Move(onDec));
+		UI::CreateButton({ { gx + gw - 100.0f, gy }, { 24_px, 22_px } }, "-", Move(onDec), EditorTheme::ButtonIdle, genBox, true, true);
 
-		Entity valTxt = UI::CreateText({ { gx + gw - 74.0f, gy }, { 48_px, 22_px } }, valueStr, 11_px, false, true, ColTextPrimary, genBox);
+		Entity valTxt = UI::CreateText({ { gx + gw - 74.0f, gy }, { 48_px, 22_px } }, valueStr, 11_px, false, true, EditorTheme::TextPrimary, genBox);
 		valTxt.GetComponent<UIText>().verticalCenter = true;
 		valTxt.GetComponent<UIText>().alignment = TextAlignment::Center;
 		valTxt.AddComponent<UIIgnoreHitTest>();
 
-		Button incBtn = UI::CreateButton({ { gx + gw - 24.0f, gy }, { 24_px, 22_px } }, "+", ColButtonIdle, genBox, true, true);
-		incBtn.interactable.onClickName = incAction;
-		UI::RegisterAction(incAction, Move(onInc));
+		UI::CreateButton({ { gx + gw - 24.0f, gy }, { 24_px, 22_px } }, "+", Move(onInc), EditorTheme::ButtonIdle, genBox, true, true);
 
 		gy += 24.0f;
 	};
 
-	AddNormStepper("Strength", FormatFloat(normGenOptions.strength, 1), "TSEdit_NG_StrDec", "TSEdit_NG_StrInc",
-		[]() { normGenOptions.strength = Math::Max(0.5f, Math::Round((normGenOptions.strength - 0.5f) * 10.0f) / 10.0f); tilesetEditorDirty = true; },
-		[]() { normGenOptions.strength = Math::Min(10.0f, Math::Round((normGenOptions.strength + 0.5f) * 10.0f) / 10.0f); tilesetEditorDirty = true; });
+	AddNormStepper("Strength", UI::FormatFloat(normGenOptions.strength, 1),
+		[]() { normGenOptions.strength = Math::Max(0.5f, Math::Round((normGenOptions.strength - 0.5f) * 10.0f) / 10.0f); EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); },
+		[]() { normGenOptions.strength = Math::Min(10.0f, Math::Round((normGenOptions.strength + 0.5f) * 10.0f) / 10.0f); EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); });
 
-	AddNormStepper("Smoothness", FormatFloat(normGenOptions.softness, 2), "TSEdit_NG_SoftDec", "TSEdit_NG_SoftInc",
-		[]() { normGenOptions.softness = Math::Max(0.0f, Math::Round((normGenOptions.softness - 0.1f) * 100.0f) / 100.0f); tilesetEditorDirty = true; },
-		[]() { normGenOptions.softness = Math::Min(1.0f, Math::Round((normGenOptions.softness + 0.1f) * 100.0f) / 100.0f); tilesetEditorDirty = true; });
+	AddNormStepper("Smoothness", UI::FormatFloat(normGenOptions.softness, 2),
+		[]() { normGenOptions.softness = Math::Max(0.0f, Math::Round((normGenOptions.softness - 0.1f) * 100.0f) / 100.0f); EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); },
+		[]() { normGenOptions.softness = Math::Min(1.0f, Math::Round((normGenOptions.softness + 0.1f) * 100.0f) / 100.0f); EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); });
 
-	AddNormStepper("Color/Hue Weight", FormatFloat(normGenOptions.colorWeight, 2), "TSEdit_NG_ColDec", "TSEdit_NG_ColInc",
-		[]() { normGenOptions.colorWeight = Math::Max(0.0f, Math::Round((normGenOptions.colorWeight - 0.1f) * 100.0f) / 100.0f); tilesetEditorDirty = true; },
-		[]() { normGenOptions.colorWeight = Math::Min(1.0f, Math::Round((normGenOptions.colorWeight + 0.1f) * 100.0f) / 100.0f); tilesetEditorDirty = true; });
+	AddNormStepper("Color/Hue Weight", UI::FormatFloat(normGenOptions.colorWeight, 2),
+		[]() { normGenOptions.colorWeight = Math::Max(0.0f, Math::Round((normGenOptions.colorWeight - 0.1f) * 100.0f) / 100.0f); EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); },
+		[]() { normGenOptions.colorWeight = Math::Min(1.0f, Math::Round((normGenOptions.colorWeight + 0.1f) * 100.0f) / 100.0f); EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); });
 
-	AddNormStepper("Tile Edge Bevel", FormatFloat(normGenOptions.edgeBevel, 2), "TSEdit_NG_BevDec", "TSEdit_NG_BevInc",
-		[]() { normGenOptions.edgeBevel = Math::Max(0.0f, Math::Round((normGenOptions.edgeBevel - 0.25f) * 100.0f) / 100.0f); tilesetEditorDirty = true; },
-		[]() { normGenOptions.edgeBevel = Math::Min(1.0f, Math::Round((normGenOptions.edgeBevel + 0.25f) * 100.0f) / 100.0f); tilesetEditorDirty = true; });
+	AddNormStepper("Tile Edge Bevel", UI::FormatFloat(normGenOptions.edgeBevel, 2),
+		[]() { normGenOptions.edgeBevel = Math::Max(0.0f, Math::Round((normGenOptions.edgeBevel - 0.25f) * 100.0f) / 100.0f); EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); },
+		[]() { normGenOptions.edgeBevel = Math::Min(1.0f, Math::Round((normGenOptions.edgeBevel + 0.25f) * 100.0f) / 100.0f); EditorModalManager::MarkDirty(EditorModalId::TilesetEditor); });
 
 	const F32 halfBtnW = (gw - 6.0f) * 0.5f;
-	Button invBtn = UI::CreateButton({ { gx, gy }, { halfBtnW, 22_px } },
+	UI::CreateButton(
+		{ { gx, gy }, { halfBtnW, 22_px } },
 		normGenOptions.invertHeight ? "Invert: ON" : "Invert: OFF",
-		normGenOptions.invertHeight ? ColButtonActive : ColButtonIdle, genBox, true, true);
-	invBtn.interactable.onClickName = "TSEdit_NG_Invert";
-	UI::RegisterAction("TSEdit_NG_Invert", []() {
+		[]() {
 		normGenOptions.invertHeight = !normGenOptions.invertHeight;
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		normGenOptions.invertHeight ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle,
+		genBox,
+		true,
+		true
+	);
 
-	Button prevNormGridBtn = UI::CreateButton({ { gx + halfBtnW + 6.0f, gy }, { halfBtnW, 22_px } },
+	UI::CreateButton(
+		{ { gx + halfBtnW + 6.0f, gy }, { halfBtnW, 22_px } },
 		tilesetPreviewNormals ? "View: Normals" : "View: Albedo",
-		tilesetPreviewNormals ? ColButtonActive : ColButtonIdle, genBox, true, true);
-	prevNormGridBtn.interactable.onClickName = "TSEdit_NG_TogglePreview";
-	UI::RegisterAction("TSEdit_NG_TogglePreview", []() {
+		[]() {
 		if (editingTileset.normalTextureId == InvalidAssetId)
 		{
 			tilesetPreviewNormals = false;
@@ -1456,13 +1442,19 @@ void Editor::BuildTilesetEditorModal()
 			return;
 		}
 		tilesetPreviewNormals = !tilesetPreviewNormals;
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		tilesetPreviewNormals ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle,
+		genBox,
+		true,
+		true
+	);
 	gy += 26.0f;
 
-	Button genNormBtn = UI::CreateButton({ { gx, gy }, { gw, 26_px } }, "Generate Normal Map", ColPlayActive, genBox, true, true);
-	genNormBtn.interactable.onClickName = "TSEdit_NG_Generate";
-	UI::RegisterAction("TSEdit_NG_Generate", []() {
+	UI::CreateButton(
+		{ { gx, gy }, { gw, 26_px } },
+		"Generate Normal Map",
+		[]() {
 		if (editingTileset.textureId == InvalidAssetId || editingTileset.textureKey.Empty())
 		{
 			SetStatusToast("Select a sprite sheet texture first.", true);
@@ -1488,41 +1480,47 @@ void Editor::BuildTilesetEditorModal()
 			tilesetPreviewNormals = true;
 			Tilemap::MarkAllChunksDirty();
 			SetStatusToast(String(FORMAT, "Generated normal map: ", editingTileset.normalTextureKey));
-			tilesetEditorDirty = true;
+			EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 		}
 		else
 		{
 			SetStatusToast("Failed to generate normal map. Check console.", true);
 		}
-	});
+	},
+		EditorTheme::PlayActive,
+		genBox,
+		true,
+		true
+	);
 
 	y += 182.0f;
 
 	String gridSummary(FORMAT, "Grid: ", editingTileset.columns, "x", editingTileset.rows, " (", tileCount, " tiles)");
-	UI::CreateText({ { propPad, y }, { propW, 16_px } }, gridSummary, 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreateText({ { propPad, y }, { propW, 16_px } }, gridSummary, 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 18.0f;
 
 	F32 col4W = (propW - 18.0f) / 4.0f;
 	Entity twIn = UI::CreateTextInput({ { propPad, y }, { col4W, 28_px } }, propScroll.content, true);
 	Registry::GetComponent<UITextInput>(twIn.Id()).type = UITextInput::InputType::Integer;
-	SetTextInputValue(twIn, String(FORMAT, editingTileset.tileWidth), "W");
+	UI::SetTextInputText(twIn, String(FORMAT, editingTileset.tileWidth), "W");
 
 	Entity thIn = UI::CreateTextInput({ { propPad + (col4W + 6.0f), y }, { col4W, 28_px } }, propScroll.content, true);
 	Registry::GetComponent<UITextInput>(thIn.Id()).type = UITextInput::InputType::Integer;
-	SetTextInputValue(thIn, String(FORMAT, editingTileset.tileHeight), "H");
+	UI::SetTextInputText(thIn, String(FORMAT, editingTileset.tileHeight), "H");
 
 	Entity mgIn = UI::CreateTextInput({ { propPad + (col4W + 6.0f) * 2.0f, y }, { col4W, 28_px } }, propScroll.content, true);
 	Registry::GetComponent<UITextInput>(mgIn.Id()).type = UITextInput::InputType::Integer;
-	SetTextInputValue(mgIn, String(FORMAT, editingTileset.margin), "M");
+	UI::SetTextInputText(mgIn, String(FORMAT, editingTileset.margin), "M");
 
 	Entity spIn = UI::CreateTextInput({ { propPad + (col4W + 6.0f) * 3.0f, y }, { col4W, 28_px } }, propScroll.content, true);
 	Registry::GetComponent<UITextInput>(spIn.Id()).type = UITextInput::InputType::Integer;
-	SetTextInputValue(spIn, String(FORMAT, editingTileset.spacing), "S");
+	UI::SetTextInputText(spIn, String(FORMAT, editingTileset.spacing), "S");
 	y += 32.0f;
 
-	Button sliceBtn = UI::CreateButton({ { propPad, y }, { propW, 26_px } }, "Apply Slice (W / H / Margin / Spacing)", ColButtonIdle, propScroll.content, true, true);
-	sliceBtn.interactable.onClickName = "TSEdit_ApplySlice";
-	UI::RegisterAction("TSEdit_ApplySlice", [twIn, thIn, mgIn, spIn]() {
+	UI::CreateButton(
+		{ { propPad, y }, { propW, 26_px } },
+		"Apply Slice (W / H / Margin / Spacing)",
+		[twIn, thIn, mgIn, spIn]() {
 		auto ReadPos = [](Entity e, U32 fallback, U32 minVal) -> U32 {
 			if (!Registry::IsAlive(e.Id())) { return fallback; }
 			const String& s = Registry::GetComponent<UITextInput>(e.Id()).text;
@@ -1537,77 +1535,107 @@ void Editor::BuildTilesetEditorModal()
 		editingTileset.RecomputeGridFromTexture();
 		if (editingSelectedTile >= editingTileset.TileCount()) { editingSelectedTile = 0; }
 		editingTilePage = 0;
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::ButtonIdle,
+		propScroll.content,
+		true,
+		true
+	);
 	y += 34.0f;
 
 	U32 selTileCol = editingTileset.GetTileCollision(editingSelectedTile);
 	String tileColLbl(FORMAT, "Tile #", editingSelectedTile, " Collision: ", CollisionTypeLabel(selTileCol));
-	Button tileColPrev = UI::CreateButton({ { propPad, y }, { 26_px, 26_px } }, "<", ColButtonIdle, propScroll.content, true, true);
-	tileColPrev.interactable.onClickName = "TSEdit_TileColPrev";
-	UI::RegisterAction("TSEdit_TileColPrev", []() {
+	UI::CreateButton(
+		{ { propPad, y }, { 26_px, 26_px } },
+		"<",
+		[]() {
 		U32 next = CycleCollisionType(editingTileset.GetTileCollision(editingSelectedTile), -1);
 		if (next == U32_MAX) { editingTileset.tileCollisions.Remove(editingSelectedTile); }
 		else { editingTileset.tileCollisions[editingSelectedTile] = next; }
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::ButtonIdle,
+		propScroll.content,
+		true,
+		true
+	);
 	Entity tileColTxt = UI::CreateText({ { propPad + 30.0f, y }, { Math::Max(60.0f, propW - 60.0f), 26_px } },
-		tileColLbl, 12_px, false, true, ColTextPrimary, propScroll.content);
+		tileColLbl, 12_px, false, true, EditorTheme::TextPrimary, propScroll.content);
 	tileColTxt.GetComponent<UIText>().verticalCenter = true;
 	tileColTxt.GetComponent<UIText>().alignment = TextAlignment::Center;
 	tileColTxt.AddComponent<UIIgnoreHitTest>();
-	Button tileColNext = UI::CreateButton({ { propPad + propW - 26.0f, y }, { 26_px, 26_px } }, ">", ColButtonIdle, propScroll.content, true, true);
-	tileColNext.interactable.onClickName = "TSEdit_TileColNext";
-	UI::RegisterAction("TSEdit_TileColNext", []() {
+	UI::CreateButton(
+		{ { propPad + propW - 26.0f, y }, { 26_px, 26_px } },
+		">",
+		[]() {
 		U32 next = CycleCollisionType(editingTileset.GetTileCollision(editingSelectedTile), 1);
 		if (next == U32_MAX) { editingTileset.tileCollisions.Remove(editingSelectedTile); }
 		else { editingTileset.tileCollisions[editingSelectedTile] = next; }
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::ButtonIdle,
+		propScroll.content,
+		true,
+		true
+	);
 	y += 34.0f;
 
-	UI::CreatePanel({ { propPad, y }, { propW, 1_px } }, ColBorderSubtle, propScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreatePanel({ { propPad, y }, { propW, 1_px } }, EditorTheme::BorderSubtle, propScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 8.0f;
 
-	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "AUTOTILE TERRAIN", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+	UI::CreateText({ { propPad, y }, { propW, 16_px } }, "AUTOTILE TERRAIN", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 	y += 20.0f;
 
-	Button prevTerrBtn = UI::CreateButton({ { propPad, y }, { 24_px, 26_px } }, "<", ColButtonIdle, propScroll.content, true, true);
-	prevTerrBtn.interactable.onClickName = "TSEdit_PrevTerrain";
-	UI::RegisterAction("TSEdit_PrevTerrain", []() {
+	UI::CreateButton(
+		{ { propPad, y }, { 24_px, 26_px } },
+		"<",
+		[]() {
 		if (editingTileset.terrains.Empty()) { return; }
 		if (editingMaskDirty) { CommitEditingMaskDraft(); }
 		editingTerrainIndex = (editingTerrainIndex - 1 + (I32)editingTileset.terrains.Size()) % (I32)editingTileset.terrains.Size();
 		editingMaskDraft = 0;
 		editingMaskDirty = false;
 		editingTileset.terrains[editingTerrainIndex].TryFindMaskForTile(editingSelectedTile, editingMaskDraft);
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::ButtonIdle,
+		propScroll.content,
+		true,
+		true
+	);
 
 	String terrHeader = editingTileset.terrains.Empty()
 		? String("No Terrains")
 		: String(FORMAT, editingTerrainIndex + 1, "/", editingTileset.terrains.Size(), " ", editingTileset.terrains[editingTerrainIndex].name);
 	Entity terrHdrTxt = UI::CreateText({ { propPad + 28.0f, y }, { Math::Max(60.0f, propW - 154.0f), 26_px } },
-		terrHeader, 12_px, false, true, ColTextPrimary, propScroll.content);
+		terrHeader, 12_px, false, true, EditorTheme::TextPrimary, propScroll.content);
 	terrHdrTxt.GetComponent<UIText>().verticalCenter = true;
 	terrHdrTxt.GetComponent<UIText>().alignment = TextAlignment::Center;
 	terrHdrTxt.AddComponent<UIIgnoreHitTest>();
 
-	Button nextTerrBtn = UI::CreateButton({ { propPad + propW - 122.0f, y }, { 24_px, 26_px } }, ">", ColButtonIdle, propScroll.content, true, true);
-	nextTerrBtn.interactable.onClickName = "TSEdit_NextTerrain";
-	UI::RegisterAction("TSEdit_NextTerrain", []() {
+	UI::CreateButton(
+		{ { propPad + propW - 122.0f, y }, { 24_px, 26_px } },
+		">",
+		[]() {
 		if (editingTileset.terrains.Empty()) { return; }
 		if (editingMaskDirty) { CommitEditingMaskDraft(); }
 		editingTerrainIndex = (editingTerrainIndex + 1) % (I32)editingTileset.terrains.Size();
 		editingMaskDraft = 0;
 		editingMaskDirty = false;
 		editingTileset.terrains[editingTerrainIndex].TryFindMaskForTile(editingSelectedTile, editingMaskDraft);
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::ButtonIdle,
+		propScroll.content,
+		true,
+		true
+	);
 
-	Button addTerrBtn = UI::CreateButton({ { propPad + propW - 94.0f, y }, { 46_px, 26_px } }, "+ Add", ColPlayActive, propScroll.content, true, true);
-	addTerrBtn.interactable.onClickName = "TSEdit_AddTerrain";
-	UI::RegisterAction("TSEdit_AddTerrain", []() {
+	UI::CreateButton(
+		{ { propPad + propW - 94.0f, y }, { 46_px, 26_px } },
+		"+ Add",
+		[]() {
 		if (editingMaskDirty) { CommitEditingMaskDraft(); }
 		TerrainRuleSet t{};
 		t.name = String(FORMAT, "Terrain_", editingTileset.terrains.Size() + 1);
@@ -1619,12 +1647,18 @@ void Editor::BuildTilesetEditorModal()
 		editingTerrainIndex = (I32)editingTileset.terrains.Size() - 1;
 		editingMaskDraft = 0;
 		editingMaskDirty = false;
-		tilesetEditorDirty = true;
-	});
+		EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+	},
+		EditorTheme::PlayActive,
+		propScroll.content,
+		true,
+		true
+	);
 
-	Button delTerrBtn = UI::CreateButton({ { propPad + propW - 44.0f, y }, { 44_px, 26_px } }, "Del", { 0.38f, 0.20f, 0.22f, 1.0f }, propScroll.content, true, true);
-	delTerrBtn.interactable.onClickName = "TSEdit_DelTerrain";
-	UI::RegisterAction("TSEdit_DelTerrain", []() {
+	UI::CreateButton(
+		{ { propPad + propW - 44.0f, y }, { 44_px, 26_px } },
+		"Del",
+		[]() {
 		if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 		{
 			editingTileset.terrains.Remove((U64)editingTerrainIndex);
@@ -1636,131 +1670,172 @@ void Editor::BuildTilesetEditorModal()
 			{
 				editingTileset.terrains[editingTerrainIndex].TryFindMaskForTile(editingSelectedTile, editingMaskDraft);
 			}
-			tilesetEditorDirty = true;
+			EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 		}
-	});
+	},
+		{ 0.38f, 0.20f, 0.22f, 1.0f },
+		propScroll.content,
+		true,
+		true
+	);
 	y += 34.0f;
 
 	if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 	{
 		TerrainRuleSet& terr = editingTileset.terrains[editingTerrainIndex];
 
-		Entity terrNameIn = UI::CreateTextInput({ { propPad, y }, { propW, 28_px } }, propScroll.content, true);
-		SetTextInputValue(terrNameIn, terr.name, "Terrain name...");
-		Registry::GetComponent<UITextInput>(terrNameIn.Id()).onChangeName = "TSEdit_TerrNameChanged";
-		UI::RegisterAction("TSEdit_TerrNameChanged", [terrNameIn]() {
-			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size() && Registry::IsAlive(terrNameIn.Id()))
+		Entity terrNameIn = UI::CreateTextInput({ { propPad, y }, { propW, 28_px } }, [](const String& txt) {
+			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 			{
-				editingTileset.terrains[editingTerrainIndex].name = Registry::GetComponent<UITextInput>(terrNameIn.Id()).text;
+				editingTileset.terrains[editingTerrainIndex].name = txt;
 			}
-		});
+		}, {}, propScroll.content, true);
+		UI::SetTextInputText(terrNameIn, terr.name, "Terrain name...");
 		y += 34.0f;
 
 		F32 halfW = (propW - 6.0f) * 0.5f;
-		Button mode4Btn = UI::CreateButton({ { propPad, y }, { halfW, 26_px } }, "4-Bit (16)",
-			terr.mode == AutotileMode::Bitmask4 ? ColButtonActive : ColButtonIdle, propScroll.content, true, true);
-		mode4Btn.interactable.onClickName = "TSEdit_Mode4";
-		UI::RegisterAction("TSEdit_Mode4", []() {
+		UI::CreateButton(
+			{ { propPad, y }, { halfW, 26_px } },
+			"4-Bit (16)",
+			[]() {
 			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 			{
 				editingTileset.terrains[editingTerrainIndex].mode = AutotileMode::Bitmask4;
 				editingMaskDraft &= NeighborBit::CardinalMask;
-				tilesetEditorDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			}
-		});
+		},
+			terr.mode == AutotileMode::Bitmask4 ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle,
+			propScroll.content,
+			true,
+			true
+		);
 
-		Button mode47Btn = UI::CreateButton({ { propPad + halfW + 6.0f, y }, { halfW, 26_px } }, "Blob (47)",
-			terr.mode == AutotileMode::Blob47 ? ColButtonActive : ColButtonIdle, propScroll.content, true, true);
-		mode47Btn.interactable.onClickName = "TSEdit_Mode47";
-		UI::RegisterAction("TSEdit_Mode47", []() {
+		UI::CreateButton(
+			{ { propPad + halfW + 6.0f, y }, { halfW, 26_px } },
+			"Blob (47)",
+			[]() {
 			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 			{
 				editingTileset.terrains[editingTerrainIndex].mode = AutotileMode::Blob47;
-				tilesetEditorDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			}
-		});
+		},
+			terr.mode == AutotileMode::Blob47 ? EditorTheme::ButtonActive : EditorTheme::ButtonIdle,
+			propScroll.content,
+			true,
+			true
+		);
 		y += 32.0f;
 
 		String tColLbl = String("Terrain Collision: ") + CollisionTypeLabel(terr.collisionType);
-		Button tColPrev = UI::CreateButton({ { propPad, y }, { 26_px, 26_px } }, "<", ColButtonIdle, propScroll.content, true, true);
-		tColPrev.interactable.onClickName = "TSEdit_TerrColPrev";
-		UI::RegisterAction("TSEdit_TerrColPrev", []() {
+		UI::CreateButton(
+			{ { propPad, y }, { 26_px, 26_px } },
+			"<",
+			[]() {
 			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 			{
 				TerrainRuleSet& t = editingTileset.terrains[editingTerrainIndex];
 				t.collisionType = CycleCollisionType(t.collisionType, -1);
-				tilesetEditorDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			}
-		});
+		},
+			EditorTheme::ButtonIdle,
+			propScroll.content,
+			true,
+			true
+		);
 		Entity tColTxt = UI::CreateText({ { propPad + 30.0f, y }, { Math::Max(60.0f, propW - 60.0f), 26_px } },
-			tColLbl, 12_px, false, true, ColTextPrimary, propScroll.content);
+			tColLbl, 12_px, false, true, EditorTheme::TextPrimary, propScroll.content);
 		tColTxt.GetComponent<UIText>().verticalCenter = true;
 		tColTxt.GetComponent<UIText>().alignment = TextAlignment::Center;
 		tColTxt.AddComponent<UIIgnoreHitTest>();
-		Button tColNext = UI::CreateButton({ { propPad + propW - 26.0f, y }, { 26_px, 26_px } }, ">", ColButtonIdle, propScroll.content, true, true);
-		tColNext.interactable.onClickName = "TSEdit_TerrColNext";
-		UI::RegisterAction("TSEdit_TerrColNext", []() {
+		UI::CreateButton(
+			{ { propPad + propW - 26.0f, y }, { 26_px, 26_px } },
+			">",
+			[]() {
 			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 			{
 				TerrainRuleSet& t = editingTileset.terrains[editingTerrainIndex];
 				t.collisionType = CycleCollisionType(t.collisionType, 1);
-				tilesetEditorDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			}
-		});
+		},
+			EditorTheme::ButtonIdle,
+			propScroll.content,
+			true,
+			true
+		);
 		y += 32.0f;
 
-		Entity autoColCb = UI::CreateCheckbox({ { propPad, y }, { 18_px, 18_px } }, "Auto-Paint Collision Layer", terr.autoCollision, propScroll.content, true);
-		Registry::GetComponent<UICheckbox>(autoColCb.Id()).onToggleName = "TSEdit_AutoColToggle";
-		UI::RegisterAction("TSEdit_AutoColToggle", [autoColCb]() {
-			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size() && Registry::IsAlive(autoColCb.Id()))
+		UI::CreateCheckbox({ { propPad, y }, { 18_px, 18_px } }, "Auto-Paint Collision Layer", terr.autoCollision, [](bool checked) {
+			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 			{
-				editingTileset.terrains[editingTerrainIndex].autoCollision = Registry::GetComponent<UICheckbox>(autoColCb.Id()).checked;
+				editingTileset.terrains[editingTerrainIndex].autoCollision = checked;
 			}
-		});
+		}, propScroll.content, true);
 		y += 28.0f;
 
-		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Quick Layout Presets", 12_px, false, false, ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+		UI::CreateText({ { propPad, y }, { propW, 16_px } }, "Quick Layout Presets", 12_px, false, false, EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 18.0f;
 
 		F32 thirdW = (propW - 12.0f) / 3.0f;
-		Button p3Btn = UI::CreateButton({ { propPad, y }, { thirdW, 26_px } }, "3x3 (9)", ColButtonIdle, propScroll.content, true, true);
-		p3Btn.interactable.onClickName = "TSEdit_Preset3x3";
-		UI::RegisterAction("TSEdit_Preset3x3", []() {
+		UI::CreateButton(
+			{ { propPad, y }, { thirdW, 26_px } },
+			"3x3 (9)",
+			[]() {
 			if (editingTerrainIndex >= 0)
 			{
 				editingTileset.ApplyStandardPreset((U16)editingTerrainIndex, StandardTilesetPreset::Grid3x3);
 				editingMaskDraft = 0;
 				editingMaskDirty = false;
 				editingTileset.terrains[editingTerrainIndex].TryFindMaskForTile(editingSelectedTile, editingMaskDraft);
-				tilesetEditorDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			}
-		});
+		},
+			EditorTheme::ButtonIdle,
+			propScroll.content,
+			true,
+			true
+		);
 
-		Button p4Btn = UI::CreateButton({ { propPad + thirdW + 6.0f, y }, { thirdW, 26_px } }, "4x4 (16)", ColButtonIdle, propScroll.content, true, true);
-		p4Btn.interactable.onClickName = "TSEdit_Preset4x4";
-		UI::RegisterAction("TSEdit_Preset4x4", []() {
+		UI::CreateButton(
+			{ { propPad + thirdW + 6.0f, y }, { thirdW, 26_px } },
+			"4x4 (16)",
+			[]() {
 			if (editingTerrainIndex >= 0)
 			{
 				editingTileset.ApplyStandardPreset((U16)editingTerrainIndex, StandardTilesetPreset::Cardinal4x4);
 				editingMaskDraft = 0;
 				editingMaskDirty = false;
 				editingTileset.terrains[editingTerrainIndex].TryFindMaskForTile(editingSelectedTile, editingMaskDraft);
-				tilesetEditorDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			}
-		});
+		},
+			EditorTheme::ButtonIdle,
+			propScroll.content,
+			true,
+			true
+		);
 
-		Button p47Btn = UI::CreateButton({ { propPad + (thirdW + 6.0f) * 2.0f, y }, { thirdW, 26_px } }, "12x4 (47)", ColButtonIdle, propScroll.content, true, true);
-		p47Btn.interactable.onClickName = "TSEdit_Preset12x4";
-		UI::RegisterAction("TSEdit_Preset12x4", []() {
+		UI::CreateButton(
+			{ { propPad + (thirdW + 6.0f) * 2.0f, y }, { thirdW, 26_px } },
+			"12x4 (47)",
+			[]() {
 			if (editingTerrainIndex >= 0)
 			{
 				editingTileset.ApplyStandardPreset((U16)editingTerrainIndex, StandardTilesetPreset::Blob12x4);
 				editingMaskDraft = 0;
 				editingMaskDirty = false;
 				editingTileset.terrains[editingTerrainIndex].TryFindMaskForTile(editingSelectedTile, editingMaskDraft);
-				tilesetEditorDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			}
-		});
+		},
+			EditorTheme::ButtonIdle,
+			propScroll.content,
+			true,
+			true
+		);
 		y += 34.0f;
 
 		U8 existingTileMask = 0;
@@ -1768,7 +1843,7 @@ void Editor::BuildTilesetEditorModal()
 		String ruleStatus = editingMaskDirty ? " [Unsaved]" : (tileIsBound ? " [Bound]" : " [Unbound]");
 		String ruleInfo(FORMAT, "Tile #", editingSelectedTile, " Bitmask", ruleStatus, " (Rules: ", terr.maskToTile.Size(), ")");
 		UI::CreateText({ { propPad, y }, { propW, 16_px } }, ruleInfo, 12_px, false, true,
-			editingMaskDirty ? ColSelectionGold : ColTextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
+			editingMaskDirty ? EditorTheme::SelectionGold : EditorTheme::TextMuted, propScroll.content).AddComponent<UIIgnoreHitTest>();
 		y += 20.0f;
 
 		constexpr F32 MaskCell = 32.0f;
@@ -1796,76 +1871,94 @@ void Editor::BuildTilesetEditorModal()
 			editingTileset.GetTileUV(editingSelectedTile, uvMin, uvMax);
 			Registry::GetComponent<UIPanel>(centerPreview.Id()).SetTextureRegion(editingTileset.textureId, uvMin, uvMax);
 		}
-		SetPanelBorder(centerPreview, 2.0f, ColSelectionGold, 3.0f);
+		UI::SetBorder(centerPreview, 2.0f, EditorTheme::SelectionGold, 3.0f);
 
 		for (U32 s = 0; s < CountOf32(slots); ++s)
 		{
 			const MaskSlot& sl = slots[s];
 			bool disabled = (terr.mode == AutotileMode::Bitmask4 && sl.isDiag);
 			bool active = (!disabled) && ((editingMaskDraft & sl.bit) != 0);
-			Color col = disabled ? Color{ 0.12f, 0.12f, 0.14f, 1.0f } : (active ? ColPlayActive : ColButtonIdle);
+			Color col = disabled ? Color{ 0.12f, 0.12f, 0.14f, 1.0f } : (active ? EditorTheme::PlayActive : EditorTheme::ButtonIdle);
 
-			Button mb = UI::CreateButton(
-				{ { propPad + sl.gx * (MaskCell + MaskGap), y + sl.gy * (MaskCell + MaskGap) }, { MaskCell, MaskCell } },
-				sl.label, col, propScroll.content, true, true
-			);
 			U8 bitFlag = sl.bit;
-			mb.interactable.onClickName = String(FORMAT, "TSEdit_MaskBit_", s);
-			UI::RegisterAction(mb.interactable.onClickName, [bitFlag, disabled]() {
-				if (disabled) { return; }
-				const bool turningOn = (editingMaskDraft & bitFlag) == 0;
-				editingMaskDraft ^= bitFlag;
-				if (turningOn)
-				{
-					if (bitFlag == NeighborBit::NE) { editingMaskDraft |= (NeighborBit::N | NeighborBit::E); }
-					else if (bitFlag == NeighborBit::SE) { editingMaskDraft |= (NeighborBit::S | NeighborBit::E); }
-					else if (bitFlag == NeighborBit::SW) { editingMaskDraft |= (NeighborBit::S | NeighborBit::W); }
-					else if (bitFlag == NeighborBit::NW) { editingMaskDraft |= (NeighborBit::N | NeighborBit::W); }
-				}
-				else
-				{
-					if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
+			UI::CreateButton(
+				{ { propPad + sl.gx * (MaskCell + MaskGap), y + sl.gy * (MaskCell + MaskGap) }, { MaskCell, MaskCell } },
+				sl.label,
+				[bitFlag, disabled]() {
+					if (disabled) { return; }
+					const bool turningOn = (editingMaskDraft & bitFlag) == 0;
+					editingMaskDraft ^= bitFlag;
+					if (turningOn)
 					{
-						editingMaskDraft = TerrainRuleSet::CanonicalizeMask(editingMaskDraft, editingTileset.terrains[editingTerrainIndex].mode);
+						if (bitFlag == NeighborBit::NE) { editingMaskDraft |= (NeighborBit::N | NeighborBit::E); }
+						else if (bitFlag == NeighborBit::SE) { editingMaskDraft |= (NeighborBit::S | NeighborBit::E); }
+						else if (bitFlag == NeighborBit::SW) { editingMaskDraft |= (NeighborBit::S | NeighborBit::W); }
+						else if (bitFlag == NeighborBit::NW) { editingMaskDraft |= (NeighborBit::N | NeighborBit::W); }
 					}
-				}
-				editingMaskDirty = true;
-				tilesetEditorDirty = true;
-			});
+					else
+					{
+						if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
+						{
+							editingMaskDraft = TerrainRuleSet::CanonicalizeMask(editingMaskDraft, editingTileset.terrains[editingTerrainIndex].mode);
+						}
+					}
+					editingMaskDirty = true;
+					EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+				},
+				col, propScroll.content, true, true
+			);
 		}
 
 		F32 actionX = propPad + (MaskCell + MaskGap) * 3.0f + 8.0f;
 		F32 actionW = Math::Max(80.0f, propW - ((MaskCell + MaskGap) * 3.0f + 8.0f));
 
-		Button bindBtn = UI::CreateButton({ { actionX, y }, { actionW, 30_px } }, "Bind Mask", ColButtonActive, propScroll.content, true, true);
-		bindBtn.interactable.onClickName = "TSEdit_BindMask";
-		UI::RegisterAction("TSEdit_BindMask", []() {
+		UI::CreateButton(
+			{ { actionX, y }, { actionW, 30_px } },
+			"Bind Mask",
+			[]() {
 			CommitEditingMaskDraft();
-			tilesetEditorDirty = true;
-		});
+			EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
+		},
+			EditorTheme::ButtonActive,
+			propScroll.content,
+			true,
+			true
+		);
 
-		Button clearBtn = UI::CreateButton({ { actionX, y + 36.0f }, { actionW, 30_px } }, "Unbind Tile", ColButtonIdle, propScroll.content, true, true);
-		clearBtn.interactable.onClickName = "TSEdit_UnbindMask";
-		UI::RegisterAction("TSEdit_UnbindMask", []() {
+		UI::CreateButton(
+			{ { actionX, y + 36.0f }, { actionW, 30_px } },
+			"Unbind Tile",
+			[]() {
 			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 			{
 				TerrainRuleSet& t = editingTileset.terrains[editingTerrainIndex];
 				t.maskToTile.RemoveIf([](const U8&, U16 tileIdx) { return tileIdx == editingSelectedTile; });
 				editingMaskDraft = 0;
 				editingMaskDirty = false;
-				tilesetEditorDirty = true;
+				EditorModalManager::MarkDirty(EditorModalId::TilesetEditor);
 			}
-		});
+		},
+			EditorTheme::ButtonIdle,
+			propScroll.content,
+			true,
+			true
+		);
 
-		Button iconBtn = UI::CreateButton({ { actionX, y + 72.0f }, { actionW, 30_px } }, "Set as Icon", ColButtonIdle, propScroll.content, true, true);
-		iconBtn.interactable.onClickName = "TSEdit_SetIcon";
-		UI::RegisterAction("TSEdit_SetIcon", []() {
+		UI::CreateButton(
+			{ { actionX, y + 72.0f }, { actionW, 30_px } },
+			"Set as Icon",
+			[]() {
 			if (editingTerrainIndex >= 0 && editingTerrainIndex < (I32)editingTileset.terrains.Size())
 			{
 				editingTileset.terrains[editingTerrainIndex].iconTile = editingSelectedTile;
 				SetStatusToast(String(FORMAT, "Set terrain icon to tile #", editingSelectedTile, "."));
 			}
-		});
+		},
+			EditorTheme::ButtonIdle,
+			propScroll.content,
+			true,
+			true
+		);
 
 		UI::CreateContainer({ { propPad, y + 110.0f }, { propW, 8_px } }, propScroll.content).AddComponent<UIIgnoreHitTest>();
 	}
@@ -1873,14 +1966,15 @@ void Editor::BuildTilesetEditorModal()
 	F32 footY = cardH - footerH + 6.0f;
 	F32 footBtnW = 140.0f;
 
-	Button saveTsBtn = UI::CreateButton({ { cardW - pad - footBtnW * 2.0f - 10.0f, footY }, { footBtnW, 34_px } }, "Save Tileset", ColPlayActive, tilesetEditorCard, true, true);
-	saveTsBtn.interactable.onClickName = "TSEdit_Save";
-	UI::RegisterAction("TSEdit_Save", []() {
+	UI::CreateButton(
+		{ { cardW - pad - footBtnW * 2.0f - 10.0f, footY }, { footBtnW, 34_px } },
+		"Save Tileset",
+		[]() {
 		if (editingMaskDirty)
 		{
 			CommitEditingMaskDraft();
 		}
-		if (!IsValidWindowsFolderName(editingTileset.name))
+		if (!EditorUI::IsValidFileName(editingTileset.name))
 		{
 			SetStatusToast("Enter a valid tileset name.", true);
 			return;
@@ -1911,25 +2005,31 @@ void Editor::BuildTilesetEditorModal()
 			paletteDirty = true;
 			SetStatusToast("Saved tileset '" + editingTileset.name + "'.");
 			UI::ClearFocus();
-			SetEntityHidden(tilesetEditorBackdrop, true);
+			EditorModalManager::Close();
 		}
 		else
 		{
 			SetStatusToast("Failed to save tileset file.", true);
 		}
-	});
+	},
+		EditorTheme::PlayActive,
+		tilesetEditorCard,
+		true,
+		true
+	);
 
-	Button closeTsBtn = UI::CreateButton({ { cardW - pad - footBtnW, footY }, { footBtnW, 34_px } }, "Close", ColButtonIdle, tilesetEditorCard, true, true);
-	closeTsBtn.interactable.onClickName = "TSEdit_Close";
-	UI::RegisterAction("TSEdit_Close", []() {
+	UI::CreateButton(
+		{ { cardW - pad - footBtnW, footY }, { footBtnW, 34_px } },
+		"Close",
+		[]() {
 		UI::ClearFocus();
-		SetEntityHidden(tilesetEditorBackdrop, true);
-	});
+		EditorModalManager::Close();
+	},
+		EditorTheme::ButtonIdle,
+		tilesetEditorCard,
+		true,
+		true
+	);
 
-	MarkSubtreeNoSerialization(tilesetEditorBackdrop);
-	if (!Registry::HasComponent<UIHidden>(tilesetEditorBackdrop.Id()))
-	{
-		UI::BringWindowToFront(tilesetEditorBackdrop.Id());
-	}
 }
 

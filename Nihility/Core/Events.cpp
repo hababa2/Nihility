@@ -5,115 +5,112 @@
 #include <atomic>
 #include <mutex>
 
-namespace
+struct EventChannel
 {
-	struct EventChannel
+	U64 typeHash = 0;
+	U32 id = 0;
+	U32 elemSize = 0;
+	U32 stride = 0;
+	EventDetail::DestroyEventFn destroyEvent = nullptr;
+	EventDetail::RelocateEventFn relocateEvent = nullptr;
+
+	Vector<EventDetail::EventSubscriber> subscribers;
+	Vector<EventDetail::EventSubscriber> pendingAdds;
+	U32 dispatchDepth = 0;
+	bool hasTombstones = false;
+
+	Vector<U8> writeQueue;
+	Vector<U8> readQueue;
+	U32 writeCount = 0;
+	bool markedDirty = false;
+	std::atomic_flag queueSpinlock = ATOMIC_FLAG_INIT;
+
+	void LockQueue() noexcept
 	{
-		U64 typeHash = 0;
-		U32 id = 0;
-		U32 elemSize = 0;
-		U32 stride = 0;
-		EventDetail::DestroyEventFn destroyEvent = nullptr;
-		EventDetail::RelocateEventFn relocateEvent = nullptr;
-
-		Vector<EventDetail::EventSubscriber> subscribers;
-		Vector<EventDetail::EventSubscriber> pendingAdds;
-		U32 dispatchDepth = 0;
-		bool hasTombstones = false;
-
-		Vector<U8> writeQueue;
-		Vector<U8> readQueue;
-		U32 writeCount = 0;
-		bool markedDirty = false;
-		std::atomic_flag queueSpinlock = ATOMIC_FLAG_INIT;
-
-		void LockQueue() noexcept
+		while (queueSpinlock.test_and_set(std::memory_order_acquire))
 		{
-			while (queueSpinlock.test_and_set(std::memory_order_acquire))
-			{
-				_mm_pause();
-			}
+			_mm_pause();
 		}
-
-		void UnlockQueue() noexcept
-		{
-			queueSpinlock.clear(std::memory_order_release);
-		}
-
-		void DestroyQueueBuffer(Vector<U8>& buf, U32 count)
-		{
-			if (destroyEvent && count > 0)
-			{
-				U8* base = buf.Data();
-				for (U32 i = 0; i < count; ++i)
-				{
-					destroyEvent(base + static_cast<U64>(i) * stride);
-				}
-			}
-			buf.Clear();
-		}
-
-		void CompactIfNeeded()
-		{
-			if (dispatchDepth != 0) { return; }
-
-			if (hasTombstones)
-			{
-				for (U64 i = 0; i < subscribers.Size(); )
-				{
-					if (subscribers[i].invoke == nullptr)
-					{
-						subscribers.RemoveSwap(i);
-					}
-					else
-					{
-						++i;
-					}
-				}
-				hasTombstones = false;
-			}
-
-			if (!pendingAdds.Empty())
-			{
-				for (U64 i = 0; i < pendingAdds.Size(); ++i)
-				{
-					subscribers.Push(Move(pendingAdds[i]));
-				}
-				pendingAdds.Clear();
-			}
-		}
-	};
-
-	struct EventBusState
-	{
-		Vector<EventChannel*> channels;
-		Hashmap<U64, U32> hashToChannel;
-		Vector<U32> dirtyChannels;
-		Vector<U32> flushScratch;
-
-		std::mutex registryMutex;
-		std::atomic_flag dirtyLock = ATOMIC_FLAG_INIT;
-		std::atomic<U64> nextSubscriberId{ 1 };
-		bool engineLocked = false;
-		bool initialized = false;
-
-		void MarkDirty(EventChannel* ch)
-		{
-			while (dirtyLock.test_and_set(std::memory_order_acquire)) { _mm_pause(); }
-			if (!ch->markedDirty)
-			{
-				ch->markedDirty = true;
-				dirtyChannels.Push(ch->id);
-			}
-			dirtyLock.clear(std::memory_order_release);
-		}
-	};
-
-	EventBusState& Bus()
-	{
-		static EventBusState state;
-		return state;
 	}
+
+	void UnlockQueue() noexcept
+	{
+		queueSpinlock.clear(std::memory_order_release);
+	}
+
+	void DestroyQueueBuffer(Vector<U8>& buf, U32 count)
+	{
+		if (destroyEvent && count > 0)
+		{
+			U8* base = buf.Data();
+			for (U32 i = 0; i < count; ++i)
+			{
+				destroyEvent(base + static_cast<U64>(i) * stride);
+			}
+		}
+		buf.Clear();
+	}
+
+	void CompactIfNeeded()
+	{
+		if (dispatchDepth != 0) { return; }
+
+		if (hasTombstones)
+		{
+			for (U64 i = 0; i < subscribers.Size(); )
+			{
+				if (subscribers[i].invoke == nullptr)
+				{
+					subscribers.RemoveSwap(i);
+				}
+				else
+				{
+					++i;
+				}
+			}
+			hasTombstones = false;
+		}
+
+		if (!pendingAdds.Empty())
+		{
+			for (U64 i = 0; i < pendingAdds.Size(); ++i)
+			{
+				subscribers.Push(Move(pendingAdds[i]));
+			}
+			pendingAdds.Clear();
+		}
+	}
+};
+
+struct EventBusState
+{
+	Vector<EventChannel*> channels;
+	Hashmap<U64, U32> hashToChannel;
+	Vector<U32> dirtyChannels;
+	Vector<U32> flushScratch;
+
+	std::mutex registryMutex;
+	std::atomic_flag dirtyLock = ATOMIC_FLAG_INIT;
+	std::atomic<U64> nextSubscriberId{ 1 };
+	bool engineLocked = false;
+	bool initialized = false;
+
+	void MarkDirty(EventChannel* ch)
+	{
+		while (dirtyLock.test_and_set(std::memory_order_acquire)) { _mm_pause(); }
+		if (!ch->markedDirty)
+		{
+			ch->markedDirty = true;
+			dirtyChannels.Push(ch->id);
+		}
+		dirtyLock.clear(std::memory_order_release);
+	}
+};
+
+static EventBusState& Bus()
+{
+	static EventBusState state;
+	return state;
 }
 
 bool Events::Initialize()

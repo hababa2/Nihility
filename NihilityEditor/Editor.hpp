@@ -5,10 +5,13 @@
 #include "Physics/Tilemap.hpp"
 #include "Physics/Tileset.hpp"
 #include "Components/Registry.hpp"
+#include "Components/Reflection.hpp"
 #include "Resources/Scene.hpp"
 #include "Resources/Prefab.hpp"
 #include "Resources/Animation.hpp"
 #include "Rendering/UI.hpp"
+#include "Platform/Input.hpp"
+#include "EditorModalManager.hpp"
 
 enum class EditorTool : U8
 {
@@ -23,6 +26,50 @@ enum class EditorTool : U8
 	Light,
 	Entity,
 	Count
+};
+
+struct EditorToolDef
+{
+	EditorTool tool = EditorTool::Brush;
+	const char* name = "Unknown";
+	const char* sidebarLabel = nullptr;
+	ButtonCode shortcut = ButtonCode::B;
+	I32 rightTabIndex = 0;
+	bool isTileTool = true;
+};
+
+constexpr EditorToolDef GetEditorToolDef(EditorTool tool) noexcept
+{
+	switch (tool)
+	{
+	case EditorTool::Brush:   return { EditorTool::Brush,   "Brush",   "Brush (B)",   ButtonCode::B, 0, true  };
+	case EditorTool::Eraser:  return { EditorTool::Eraser,  "Eraser",  "Eraser (E)",  ButtonCode::E, 0, true  };
+	case EditorTool::Fill:    return { EditorTool::Fill,    "Fill",    "Fill (G)",    ButtonCode::G, 0, true  };
+	case EditorTool::Rect:    return { EditorTool::Rect,    "Rect",    "Rect (U)",    ButtonCode::U, 0, true  };
+	case EditorTool::Line:    return { EditorTool::Line,    "Line",    "Line (K)",    ButtonCode::K, 0, true  };
+	case EditorTool::Ellipse: return { EditorTool::Ellipse, "Ellipse", "Ellipse (O)", ButtonCode::O, 0, true  };
+	case EditorTool::Stamp:   return { EditorTool::Stamp,   "Stamp",   "Stamp (M)",   ButtonCode::M, 0, true  };
+	case EditorTool::Select:  return { EditorTool::Select,  "Picker",  "Picker (I)",  ButtonCode::I, 0, true  };
+	case EditorTool::Light:   return { EditorTool::Light,   "Light",   nullptr,       ButtonCode::L, 2, false };
+	case EditorTool::Entity:  return { EditorTool::Entity,  "Entity",  nullptr,       ButtonCode::P, 1, false };
+	default:                  return {};
+	}
+}
+
+enum class GizmoMode : U8
+{
+	Move   = 0,
+	Rotate = 1,
+	Scale  = 2
+};
+
+enum class GizmoAxis : U8
+{
+	None       = 0,
+	X          = 1,
+	Y          = 2,
+	XY         = 3,
+	RotateRing = 4
 };
 
 class Editor
@@ -54,11 +101,6 @@ class Editor
 		TilesetTerrain
 	};
 
-	struct PendingImport
-	{
-		Path sourcePath;
-		AssetImportOptions options;
-	};
 
 	struct StagedImportItem
 	{
@@ -86,12 +128,19 @@ public:
 	static void OnProjectClosed();
 	static void RequestPaletteRefresh();
 	static void OpenAnimatorEditor(bool createNew, AssetId controllerId = InvalidAssetId);
+	static void OpenUIEditor(bool createNew, StringView virtualPath = {});
+	static void OpenViewportTab(I32 tabIndex);
+	static void OpenAddComponentModal();
+	static void BuildAddComponentModal();
 
 	static void Undo();
 	static void Redo();
 	static bool CanUndo();
 	static bool CanRedo();
 	static void ClearUndoHistory();
+	static bool IsSceneDirty();
+	static void MarkSceneDirty();
+	static void MarkSceneClean();
 
 	struct AssetDropTarget
 	{
@@ -102,6 +151,12 @@ public:
 	static void ClearAssetDropTargets();
 	static void RegisterAssetDropTarget(Entity targetEntity, AssetType acceptedType, Function<void(const AssetEntry&)> onDrop);
 	static bool IsAssetDragActive();
+	static void ResetAssetBrowserState(bool clearUIOnly = false);
+	static void ResetTilesetState();
+	static void CancelHierarchyDrag();
+	static void ResizeProjectHub(F32 winW, F32 winH);
+	static void HideNewProjectModal();
+	static void BringContextMenuToFront();
 
 	struct ContextMenuItem
 	{
@@ -158,7 +213,6 @@ private:
 	static void OnUILayoutReloaded(const struct UILayoutReloadedEvent& ev);
 	static void BuildTilesetEditorModal();
 	static void OpenTilesetEditor(bool createNew);
-	static void CommitEditingMaskDraft();
 	static void OpenImportModal();
 	static void BuildImportModal();
 	static void StageImportPath(const Path& sourcePath, StringView subFolder);
@@ -169,13 +223,15 @@ private:
 	static void LaunchRuntime();
 	static void ReloadGameModule();
 	static void ExecuteExportGame();
-	static void UpdateStartSceneFromLevel(const String& levelName);
 	static void SyncDiscordPresence();
 	static void SetStatusToast(const String& message, bool isError = false, F64 durationSec = 6.0);
 
 	static void UpdateResponsiveLayout(bool force = false);
 	static void OnWindowResized(const struct WindowResizeEvent&);
 	static void SyncModeVisibility();
+	static void SelectTool(EditorTool tool);
+	static void AdjustTileBrushSize(I32 delta);
+	static Vector2 GetViewportCenterWorldPos();
 	static void SyncRightPaletteMode();
 	static void SyncViewportMode();
 	static void SyncPreviewCamera();
@@ -194,6 +250,8 @@ private:
 	static void BuildPrefabEditorModal();
 	static void BuildAnimatorEditorModal();
 	static void UpdateAnimatorPreview();
+	static void BuildUIEditorModal();
+	static void UpdateUIEditorCanvas();
 	static void SubmitEditorEntityGizmos();
 	static void HandleEntityViewportInput(const Vector2& worldMouse, F32 camZoom);
 	static void UpdateHierarchyDragDrop();
@@ -219,7 +277,9 @@ private:
 	static DropZone HitTestDropZone(const Vector2& clientPos, Entity& outTargetEntity);
 	static void UpdateDropHighlight();
 	static void UpdateContextMenu();
-	static void HandlePanelContextMenus();
+	static bool HandleViewportTabContextMenu();
+	static bool HandleHierarchyContextMenu();
+	static bool HandleEntityPanelContextMenu();
 
 	static void HandleViewportInput();
 	static void HandleShortcuts();
@@ -240,54 +300,53 @@ private:
 	static void ProcessFileDrops();
 	static void PumpImportQueue();
 
+	static Color CategoryAccentColor(StringView category, bool isAddedOverride = false);
+	static String GetEntityDisplayName(U32 entityId);
+	static Vector2 GetEntityVisualHalfExtents(U32 entityId);
+	static void BuildReflectedComponentFields(
+		Entity parentContent,
+		const ComponentMeta& meta,
+		U32 targetEntityId,
+		PrefabComponentData* prefabComp,
+		F32 x,
+		F32& y,
+		F32 width,
+		const String& actionPrefix,
+		Function<void(StringView fieldName, const String& newTextValue)> onFieldChangedIn,
+		Function<void(StringView fieldName)> onRevertFieldIn,
+		const PrefabInstance* prefabInst);
+
+	static void GetLevelPaths(const String& levelName, String& outTilemap, String& outEntities);
+
 	static PendingPlayAction pendingPlayAction;
-	static bool hasPieSnapshot;
 
 	static Entity editorRoot;
-	static Entity topBarPanel;
-	static Entity topBarTitleText;
-	static Entity playControlsGroup;
-	static Entity topRightActionsGroup;
-	static Entity playButtonEntity;
-	static Entity pauseButtonEntity;
-	static Entity stepButtonEntity;
-	static Entity stopButtonEntity;
-	static Entity undoButtonEntity;
-	static Entity redoButtonEntity;
 
-	static Entity leftSidebarPanel;
 	static TabBarEntities leftSidebarTabBar;
-	static ScrollAreaEntities leftToolsScroll;
-	static ScrollAreaEntities leftProjectScroll;
-	static Entity toolButtons[(U32)EditorTool::Count];
-	static Entity layerButtons[(U32)TileLayer::Count];
-	static Entity brushSizeLabel;
-	static Entity hollowShapeCheckbox;
-	static Entity showGridCheckbox;
 	static Entity showCollisionCheckbox;
 
 	static ScrollAreaEntities hierarchyWindowScroll;
 	static bool hierarchyWindowDirty;
-	static F32 savedHierarchyScrollY;
 	static F32 lastLeftSidebarWidth;
+
+	static constexpr I32 kTabEditor   = 0;
+	static constexpr I32 kTabPreview  = 1;
+	static constexpr I32 kTabAnimator = 2;
+	static constexpr I32 kTabUIEditor = 3;
 
 	static Entity viewportContainer;
 	static TabBarEntities viewportTabBar;
 	static Entity viewportPanel;
 	static Entity previewViewportPanel;
+	static Entity animatorTabContent;
+	static Entity uiEditorTabContent;
 	static bool isPreviewViewport;
 
 	static Entity rightPalettePanel;
 	static TabBarEntities rightSidebarTabBar;
 	static Entity rightTilesHeaderText;
-	static Entity paletteNewTilesetBtn;
-	static Entity paletteEditTilesetBtn;
-	static Entity paletteNewPrefabBtn;
-	static Entity paletteEditPrefabBtn;
 	static Entity visualPaletteRoot;
 	static Entity collisionPaletteRoot;
-	static Entity lightPaletteRoot;
-	static Entity entityPaletteRoot;
 	static Entity paletteSourceLabel;
 	static ScrollAreaEntities visualPaletteScroll;
 	static ScrollAreaEntities collisionPaletteScroll;
@@ -295,110 +354,24 @@ private:
 	static TabBarEntities entityTabBar;
 	static ScrollAreaEntities entityPaletteScroll;
 	static ScrollAreaEntities prefabListScroll;
-	static F32 savedPrefabTabScrollY;
-	static Hashset<String> collapsedInspectorSections;
-	static Hashset<String> collapsedPrefabSections;
-	static Entity entityPosXInput;
-	static Entity entityPosYInput;
 	static Entity lightPosXInput;
 	static Entity lightPosYInput;
-	static Entity lightRadiusValueText;
-	static Entity lightIntensityValueText;
-	static Entity lightColorPreviewPanel;
-	static Entity lightColorRValueText;
-	static Entity lightColorGValueText;
-	static Entity lightColorBValueText;
-	static Vector<std::pair<AssetId, Entity>> visualPaletteButtons;
-	static Vector<std::pair<U16, Entity>> tilesetTileButtons;
-	static Vector<std::pair<U16, Entity>> tilesetTerrainButtons;
-	static Vector<std::pair<CollisionType, Entity>> collisionPaletteButtons;
 
-	static Entity statusBarPanel;
-	static Entity statusBarText;
-	static Entity statusBarToastText;
 
 	static Entity assetBrowserPanel;
-	static Entity assetBrowserHeader;
-	static Entity assetBrowserBody;
-	static Entity assetBrowserFilterBar;
-	static Entity assetBrowserSearchInput;
-	static Vector<std::pair<AssetType, Entity>> assetBrowserFilterButtons;
-	static String assetBrowserSearchQuery;
-	static AssetType assetBrowserTypeFilter;
-	static ScrollAreaEntities assetBrowserTreeScroll;
-	static ScrollAreaEntities assetBrowserGridScroll;
 	static bool assetBrowserCollapsed;
 	static bool assetBrowserDirty;
-	static bool assetBrowserCreatingFolder;
-	static String assetBrowserCurrentDir;
-	static F32 savedAssetTreeScrollY;
-	static F32 savedAssetGridScrollY;
 	static F32 lastAssetBrowserWidth;
-	static Vector<std::pair<AssetEntry, Entity>> assetBrowserItemCards;
-	static Vector<std::pair<String, Entity>> assetBrowserFolderTargets;
-	static Vector<AssetDropTarget> assetDropTargets;
-	static bool assetDragPressed;
-	static bool assetDragActive;
-	static Vector2 assetDragStartPos;
-	static AssetEntry assetDragEntry;
-	static Entity assetDragGhostPanel;
-	static Entity assetDragGhostLabel;
-	static Vector<std::shared_ptr<Texture>> assetBrowserThumbRefs;
 
-	static Entity saveMenuBackdrop;
-	static Entity saveMenuCard;
-	static Entity loadMenuBackdrop;
-	static Entity loadMenuCard;
-	static Entity projectSettingsBackdrop;
-	static Entity projectSettingsCard;
-	static Entity exportMenuBackdrop;
-	static Entity exportMenuCard;
-	static Entity exportDirInput;
 	static Entity exportStatusText;
-	static Entity tilesetEditorBackdrop;
-	static Entity tilesetEditorCard;
-	static Entity importMenuBackdrop;
-	static Entity importMenuCard;
-	static Entity prefabEditorBackdrop;
-	static Entity prefabEditorCard;
-	static Entity animatorEditorBackdrop;
-	static Entity animatorEditorCard;
-	static Entity postProcessBackdrop;
-	static Entity postProcessCard;
-	static bool postProcessModalDirty;
-	static F32 savedPostProcessScrollY;
-	static Entity postProcessScrollViewport;
+	static bool uiEditorDirty;
 
-	static Entity inputMapBackdrop;
-	static Entity inputMapCard;
-	static bool inputMapModalDirty;
-	static F32 savedInputMapScrollY;
-	static Entity inputMapScrollViewport;
-
-	static Entity sceneBrowserBackdrop;
-	static Entity sceneBrowserCard;
-	static bool sceneBrowserModalDirty;
-	static F32 savedSceneBrowserScrollY;
-	static Entity sceneBrowserScrollViewport;
 
 	static Entity projectHubRoot;
-	static Entity hubColumn;
-	static Entity hubHeader;
-	static Entity hubListBackdrop;
-	static ScrollAreaEntities hubRecentScroll;
-	static Entity newProjectModalRoot;
-	static Entity newProjectCard;
-	static Entity newProjectNameInput;
-	static Entity newProjectDirInput;
-	static Entity hubErrorText;
 
-	static Entity dropOverlayPanel;
-	static Entity dropOverlayLabel;
 
-	static EngineState lastUiState;
 	static bool hubListDirty;
 	static bool paletteDirty;
-	static Vector2 lastWindowSize;
 	static F32 lastPaletteWidth;
 
 	static EditorTool activeTool;
@@ -419,140 +392,36 @@ private:
 	// Advanced tilemap tool state
 	static I32 tileBrushSize;
 	static bool tileShapeHollow;
-	static bool tileShapeDragging;
-	static bool tileShapeEraseMode;
-	static Vector2Int tileShapeStart;
-	static Vector2Int tileShapeEnd;
-	static bool stampCapturing;
-	static Vector2Int stampCaptureStart;
-	static Vector2Int stampCaptureEnd;
-	static I32 stampWidth;
-	static I32 stampHeight;
-	static Vector<Tile> stampTiles;
 
-	static Tileset editingTileset;
-	static String editingTilesetOriginalKey;
-	static U16 editingSelectedTile;
-	static I32 editingTerrainIndex;
-	static U8 editingMaskDraft;
-	static bool editingMaskDirty;
-	static U32 editingTilePage;
-	static U32 paletteTilePage;
-	static Entity tilesetGridScrollViewport;
-	static Entity tilesetPropScrollViewport;
-	static F32 savedTilesetGridScrollY;
-	static F32 savedTilesetPropScrollY;
-	static bool tilesetEditorDirty;
-	static bool tilesetPreviewNormals;
-	static NormalMapGenOptions normGenOptions;
 
 	static Entity cameraEntity;
-	static Entity previewCameraEntity;
-	static Vector<std::shared_ptr<Texture>> loadedTileTextures;
-	static Queue<PendingImport> importQueue;
 	static Vector<StagedImportItem> stagedImports;
-	static I32 selectedImportIndex;
-	static bool importModalDirty;
-	static Entity importListScrollViewport;
-	static Entity importPropScrollViewport;
-	static F32 savedImportListScrollY;
-	static F32 savedImportPropScrollY;
-	static U64 lastAssetGeneration;
 	static bool showGrid;
+	static bool showUILayouts;
 
 	static U32 selectedLightEntity;
 	static bool draggingLight;
-	static Vector2 lightDragOffset;
 	static bool lightPaletteDirty;
 	static Vector3 defaultLightColor;
 	static F32 defaultLightRadius;
 	static F32 defaultLightIntensity;
 
-	enum class GizmoMode : U8
-	{
-		Move   = 0,
-		Rotate = 1,
-		Scale  = 2
-	};
-
-	enum class GizmoAxis : U8
-	{
-		None       = 0,
-		X          = 1,
-		Y          = 2,
-		XY         = 3,
-		RotateRing = 4
-	};
 
 	static AssetId activePrefabId;
 	static U32 selectedEntityId;
 	static Vector<U32> selectedEntityIds;
 	static bool draggingEntity;
-	static Vector2 entityDragOffset;
 	static GizmoMode gizmoMode;
 	static GizmoAxis activeGizmoAxis;
-	static GizmoAxis hoveredGizmoAxis;
-	static Vector2 gizmoDragStartMouse;
-	static Vector2 gizmoDragStartPivot;
-	static F32 gizmoDragStartAngle;
 	static Vector<std::pair<U32, Transform2D>> gizmoInitialTransforms;
 	static bool marqueeSelecting;
-	static Vector2 marqueeStartWorld;
-	static Vector2 marqueeEndWorld;
-	static bool marqueeAdditive;
 	static bool entityPaletteDirty;
-	static bool showAddComponentMenu;
-	static F32 savedEntityPaletteScrollY;
-	static U32 hierarchyDragEntity;
-	static U32 hierarchyDropTarget;
-	static U8 hierarchyDropMode;
-	static bool hierarchyDraggingActive;
-	static Vector2 hierarchyDragStartPos;
-	static Vector<std::pair<U32, Entity>> hierarchyRowEntities;
-	static Entity hierarchyDropIndicator;
 
-	static Prefab editingPrefab;
-	static AssetId editingPrefabOriginalId;
-	static bool prefabEditorDirty;
-	static Entity prefabListScrollViewport;
-	static Entity prefabPropScrollViewport;
-	static F32 savedPrefabListScrollY;
-	static F32 savedPrefabPropScrollY;
 
-	static AnimationController editingAnimator;
-	static AssetId editingAnimatorOriginalId;
 	static bool animatorEditorDirty;
-	static I32 animatorEditorTab;
-	static I32 editingAnimClipIndex;
-	static I32 editingAnimFrameIndex;
-	static I32 editingAnimStateIndex;
-	static U32 editingAnimSheetPage;
-	static Entity animLeftScrollViewport;
-	static Entity animRightScrollViewport;
-	static F32 savedAnimLeftScrollY;
-	static F32 savedAnimRightScrollY;
-	static Entity animPreviewQuad;
-	static Entity animPreviewInfoText;
-	static bool animPreviewPlaying;
-	static U32 animPreviewFrameCursor;
-	static F32 animPreviewTimer;
-	static F32 animSimElapsed;
-	static bool animSimFinished;
-	static String animSimState;
-	static Hashmap<String, AnimParamValue> animSimParams;
-	static String animNewTrackComp;
-	static String animNewTrackField;
 
-	static String toastMessage;
-	static bool toastIsError;
-	static F64 toastExpireTime;
 	static Path pendingExportDir;
 	static Path lastExportedPackageDir;
-
-	static Entity contextMenuPanel;
-	static bool contextMenuOpen;
-	static bool contextMenuOpenedThisFrame;
-	static Vector<std::pair<AssetId, Entity>> prefabRowEntities;
 
 	STATIC_CLASS(Editor);
 };

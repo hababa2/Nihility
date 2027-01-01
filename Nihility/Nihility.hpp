@@ -2,7 +2,7 @@
 
 #include "Defines.hpp"
 #include "Core/Containers.hpp"
-#include "Core/Profiler.hpp"
+#include "Systems/Profiler.hpp"
 
 #include "enkiTS/TaskScheduler.h"
 

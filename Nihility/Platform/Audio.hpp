@@ -3,10 +3,15 @@
 #include "Defines.hpp"
 
 #include "Containers/CircularQueue.hpp"
-#include "Resources/Resources.hpp"
+#include "Core/Containers.hpp"
+#include "Math/MathLib.hpp"
 
 #include "miniaudio/miniaudio.h"
 #include "miniaudio/verblib.h"
+
+#include <memory>
+
+struct AudioClip;
 
 using PlaybackHandle = U32;
 using ChannelHandle = U32;

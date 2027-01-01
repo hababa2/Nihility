@@ -2,7 +2,7 @@
 
 #include "Defines.hpp"
 #include "Platform/Memory.hpp"
-#include "Containers/Hash.hpp"
+#include "Math/Hashing.hpp"
 
 #include <initializer_list>
 #include <new>
@@ -136,7 +136,7 @@ public:
 
 	template <class LookupKey>
 	bool Remove(const LookupKey& key) noexcept
-		requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>;
+		requires TransparentLookupKey<LookupKey, Key, HasherType>;
 
 	/// <summary>
 	/// Removes the key at iterator and returns an iterator to the next key
@@ -156,7 +156,7 @@ public:
 
 	template <class LookupKey>
 	NH_NODISCARD bool Contains(const LookupKey& key) const noexcept
-		requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>;
+		requires TransparentLookupKey<LookupKey, Key, HasherType>;
 
 	/// <summary>
 	/// Looks up key and returns a pointer to the stored key or nullptr if absent
@@ -165,7 +165,7 @@ public:
 
 	template <class LookupKey>
 	NH_NODISCARD const Key* Get(const LookupKey& key) const noexcept
-		requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>;
+		requires TransparentLookupKey<LookupKey, Key, HasherType>;
 
 	/// <summary>
 	/// Reserves enough bucket capacity to hold at least count keys without rehashing
@@ -593,7 +593,7 @@ inline bool Hashset<Key, HasherType>::Remove(const Key& key) noexcept
 template <class Key, class HasherType>
 template <class LookupKey>
 inline bool Hashset<Key, HasherType>::Remove(const LookupKey& key) noexcept
-	requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>
+	requires TransparentLookupKey<LookupKey, Key, HasherType>
 {
 	U64 slot = FindSlot(key, NormalizeHash(hasher(key)));
 	if (slot == U64_MAX) { return false; }
@@ -656,7 +656,7 @@ inline bool Hashset<Key, HasherType>::Contains(const Key& key) const noexcept
 template <class Key, class HasherType>
 template <class LookupKey>
 inline bool Hashset<Key, HasherType>::Contains(const LookupKey& key) const noexcept
-	requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>
+	requires TransparentLookupKey<LookupKey, Key, HasherType>
 {
 	return FindSlot(key, NormalizeHash(hasher(key))) != U64_MAX;
 }
@@ -671,7 +671,7 @@ inline const Key* Hashset<Key, HasherType>::Get(const Key& key) const noexcept
 template <class Key, class HasherType>
 template <class LookupKey>
 inline const Key* Hashset<Key, HasherType>::Get(const LookupKey& key) const noexcept
-	requires Hashing::TransparentLookupKey<LookupKey, Key, HasherType>
+	requires TransparentLookupKey<LookupKey, Key, HasherType>
 {
 	U64 slot = FindSlot(key, NormalizeHash(hasher(key)));
 	return slot == U64_MAX ? nullptr : cells[slot].KeyPtr();

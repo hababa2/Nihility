@@ -5,7 +5,7 @@
 #include "Platform/Input.hpp"
 #include "Core/Time.hpp"
 #include "Core/Settings.hpp"
-#include "Core/DevConsole.hpp"
+#include "Systems/DevConsole.hpp"
 #include "Rendering/Renderer.hpp"
 #include "Resources/Font.hpp"
 #include "Rendering/VulkanInclude.hpp"
@@ -14,37 +14,25 @@
 
 #include <cctype>
 
-namespace
-{
-	bool IsPrintableAscii(C c)
-	{
-		U8 uc = static_cast<U8>(c);
-		return uc >= 32 && uc <= 126;
-	}
 
-	U32 FindMaxSubtreeZ(U32 nodeId, SparseSet<UIRect>& rectSet, SparseSet<UIHierarchy>& hierSet)
+static U32 FindMaxSubtreeZ(U32 nodeId, SparseSet<UIRect>& rectSet, SparseSet<UIHierarchy>& hierSet)
+{
+	U32 maxZ = rectSet.Has(nodeId) ? rectSet.Get(nodeId).zIndex : 0;
+	if (hierSet.Has(nodeId))
 	{
-		U32 maxZ = rectSet.Has(nodeId) ? rectSet.Get(nodeId).zIndex : 0;
-		if (hierSet.Has(nodeId))
+		const Vector<Entity>& children = hierSet.Get(nodeId).children;
+		for (Entity child : children)
 		{
-			const Vector<Entity>& children = hierSet.Get(nodeId).children;
-			for (Entity child : children)
+			const U32 cid = child.Id();
+			if (child.Valid() && Registry::IsAlive(cid))
 			{
-				const U32 cid = child.Id();
-				if (child.Valid() && Registry::IsAlive(cid))
-				{
-					maxZ = Math::Max(maxZ, FindMaxSubtreeZ(cid, rectSet, hierSet));
-				}
+				maxZ = Math::Max(maxZ, FindMaxSubtreeZ(cid, rectSet, hierSet));
 			}
 		}
-		return maxZ;
 	}
-
-	const String& ActiveDisplayText(const UIText& textComp)
-	{
-		return (textComp.wrapText && !textComp.wrappedText.Empty()) ? textComp.wrappedText : textComp.text;
-	}
+	return maxZ;
 }
+
 
 void UI::UpdateVisuals()
 {
@@ -209,11 +197,12 @@ void UI::UpdateVisuals()
 			const F32 clipMaxX = clipMinX + (F32)clipRect.extent.x;
 			const F32 clipMaxY = clipMinY + (F32)clipRect.extent.y;
 
+			const bool isRotated = (Math::Abs(rect.cascadedRotation) > 1e-4f);
 			const bool visiblePanel =
 				rect.resolvedSize.x > 0.0f && rect.resolvedSize.y > 0.0f &&
-				absPos.x < clipMaxX && absPos.y < clipMaxY &&
+				(isRotated || (absPos.x < clipMaxX && absPos.y < clipMaxY &&
 				(absPos.x + rect.resolvedSize.x) > clipMinX &&
-				(absPos.y + rect.resolvedSize.y) > clipMinY;
+				(absPos.y + rect.resolvedSize.y) > clipMinY));
 
 			if (visiblePanel)
 			{
@@ -288,10 +277,32 @@ void UI::UpdateVisuals()
 					bColor = { 0.35f, 0.75f, 1.0f, 1.0f };
 				}
 
-				panelVertices.Push({ { bl.x, bl.y }, { 0.0f, 0.0f }, { panel.uvMin.x, panel.uvMin.y }, drawColor, bindlessIndex, rect.resolvedSize, panel.cornerRadius, bThick, bColor });
-				panelVertices.Push({ { tr.x, bl.y }, { 1.0f, 0.0f }, { panel.uvMax.x, panel.uvMin.y }, drawColor, bindlessIndex, rect.resolvedSize, panel.cornerRadius, bThick, bColor });
-				panelVertices.Push({ { tr.x, tr.y }, { 1.0f, 1.0f }, { panel.uvMax.x, panel.uvMax.y }, drawColor, bindlessIndex, rect.resolvedSize, panel.cornerRadius, bThick, bColor });
-				panelVertices.Push({ { bl.x, tr.y }, { 0.0f, 1.0f }, { panel.uvMin.x, panel.uvMax.y }, drawColor, bindlessIndex, rect.resolvedSize, panel.cornerRadius, bThick, bColor });
+				Vector2 p0{ bl.x, bl.y };
+				Vector2 p1{ tr.x, bl.y };
+				Vector2 p2{ tr.x, tr.y };
+				Vector2 p3{ bl.x, tr.y };
+				if (isRotated)
+				{
+					const F32 c = Math::Cos(rect.cascadedRotation);
+					const F32 s = Math::Sin(rect.cascadedRotation);
+					const Vector2 piv = rect.cascadedPivot;
+					auto RotProj = [&](F32 x, F32 y) -> Vector2 {
+						const F32 dx = x - piv.x;
+						const F32 dy = y - piv.y;
+						const F32 rx = piv.x + dx * c - dy * s;
+						const F32 ry = piv.y + dx * s + dy * c;
+						return { rx * projScale.x + projOffset.x, ry * projScale.y + projOffset.y };
+					};
+					p0 = RotProj(absPos.x, absPos.y);
+					p1 = RotProj(absPos.x + rect.resolvedSize.x, absPos.y);
+					p2 = RotProj(absPos.x + rect.resolvedSize.x, absPos.y + rect.resolvedSize.y);
+					p3 = RotProj(absPos.x, absPos.y + rect.resolvedSize.y);
+				}
+
+				panelVertices.Push({ p0, { 0.0f, 0.0f }, { panel.uvMin.x, panel.uvMin.y }, drawColor, bindlessIndex, rect.resolvedSize, panel.cornerRadius, bThick, bColor });
+				panelVertices.Push({ p1, { 1.0f, 0.0f }, { panel.uvMax.x, panel.uvMin.y }, drawColor, bindlessIndex, rect.resolvedSize, panel.cornerRadius, bThick, bColor });
+				panelVertices.Push({ p2, { 1.0f, 1.0f }, { panel.uvMax.x, panel.uvMax.y }, drawColor, bindlessIndex, rect.resolvedSize, panel.cornerRadius, bThick, bColor });
+				panelVertices.Push({ p3, { 0.0f, 1.0f }, { panel.uvMin.x, panel.uvMax.y }, drawColor, bindlessIndex, rect.resolvedSize, panel.cornerRadius, bThick, bColor });
 
 				panelIndices.Push(vertexOffset + 0);
 				panelIndices.Push(vertexOffset + 1);
@@ -307,10 +318,11 @@ void UI::UpdateVisuals()
 		else if (item.pass == 1)
 		{
 			const UIText& text = textSet.Get(id);
-			const String& displayText = ActiveDisplayText(text);
+			const String& displayText = text.WrappedOrRawText();
 			if (!displayText.Empty() && text.font)
 			{
 				ProcessBatch(UIDrawType::Text, clipRect, (U32)textIndices.Size());
+				const U64 vertStart = textVertices.Size();
 				GenerateTextDataView(
 					absPos,
 					rect.resolvedSize,
@@ -327,6 +339,21 @@ void UI::UpdateVisuals()
 					textIndices,
 					currentCmd
 				);
+				if (Math::Abs(rect.cascadedRotation) > 1e-4f && projScale.x != 0.0f && projScale.y != 0.0f)
+				{
+					const F32 c = Math::Cos(rect.cascadedRotation);
+					const F32 s = Math::Sin(rect.cascadedRotation);
+					const Vector2 piv = rect.cascadedPivot;
+					for (U64 vi = vertStart; vi < textVertices.Size(); ++vi)
+					{
+						const F32 px = (textVertices[vi].position.x - projOffset.x) / projScale.x;
+						const F32 py = (textVertices[vi].position.y - projOffset.y) / projScale.y;
+						const F32 dx = px - piv.x;
+						const F32 dy = py - piv.y;
+						textVertices[vi].position.x = (piv.x + dx * c - dy * s) * projScale.x + projOffset.x;
+						textVertices[vi].position.y = (piv.y + dx * s + dy * c) * projScale.y + projOffset.y;
+					}
+				}
 			}
 		}
 	}
@@ -428,7 +455,7 @@ void UI::UpdateVisuals()
 			for (U64 i = 0; i < text.Size(); ++i)
 			{
 				const C c = text[i];
-				if (!IsPrintableAscii(c)) { continue; }
+				if (!UI::IsPrintableAscii(c)) { continue; }
 				const U8 idx = static_cast<U8>(c - 32);
 				if (prev != 255) { w += f.glyphs[prev - 32].kerning[idx] * scale; }
 				w += f.glyphs[idx].advance * scale;
@@ -500,7 +527,7 @@ void UI::UpdateVisuals()
 
 void UI::GenerateTextData(const Vector2& absPos, const Vector2& containerSize, const Matrix4& uiProjection, const UIText& textComp, Vector<TextVertex>& outVertices, Vector<U32>& outIndices, UIDrawCmd& command)
 {
-	const String& displayText = ActiveDisplayText(textComp);
+	const String& displayText = textComp.WrappedOrRawText();
 	if (displayText.Empty() || !textComp.font) { return; }
 
 	const Vector2 projOffset = (uiProjection * Vector4(0.0f, 0.0f, 0.0f, 1.0f)).xy();
@@ -564,7 +591,7 @@ void UI::GenerateTextDataView(
 		{
 			C ch = chars[i];
 			if (ch == '\n') { break; }
-			if (!IsPrintableAscii(ch)) { continue; }
+			if (!UI::IsPrintableAscii(ch)) { continue; }
 			U8 idx = static_cast<U8>(ch - 32);
 			F32 kern = (prevChar != 255) ? fontRef.glyphs[prevChar - 32].kerning[idx] : 0.0f;
 			w += (fontRef.glyphs[idx].advance + kern) * scale;
@@ -604,7 +631,7 @@ void UI::GenerateTextDataView(
 			continue;
 		}
 
-		if (!IsPrintableAscii(c)) { continue; }
+		if (!UI::IsPrintableAscii(c)) { continue; }
 
 		U8 index = static_cast<U8>(c - 32);
 		const Glyph& glyph = fontRef.glyphs[index];

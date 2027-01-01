@@ -9,44 +9,46 @@ Hashmap<AssetId, AssetEntry> AssetRegistry::entries{};
 std::shared_mutex AssetRegistry::registryMutex;
 std::atomic<U64> AssetRegistry::changeGeneration{ 0 };
 
-namespace
+static bool BuildEntryFromDisk(const Path& assetsRoot, const DirectoryEntry& dirEntry, AssetEntry& outEntry)
 {
-	String ToLowerAscii(StringView sv)
+	if (!dirEntry.isRegularFile) { return false; }
+
+	const Path& absPath = dirEntry.path;
+
+	StringView filename = absPath.FilenameView();
+	if (filename.Empty() || filename[0] == '.') { return false; }
+
+	String ext(absPath.ExtensionView());
+	ext.ToLower();
+	if (ext == ".tmp") { return false; }
+
+	AssetType type = AssetRegistry::ClassifyExtension(ext);
+	if (type == AssetType::Unknown) { return false; }
+
+	Path rel = FileSystem::Relative(absPath, assetsRoot);
+	if (rel.Empty()) { return false; }
+
+	String key = rel.Normalize().GenericString();
+	AssetId id = HashAssetKey(key);
+
+	outEntry.id = id;
+	outEntry.type = type;
+	outEntry.assetKey = Move(key);
+	outEntry.virtualPath = "assets://" + outEntry.assetKey;
+	outEntry.fileSize = dirEntry.fileSize;
+	outEntry.lastWriteTime = dirEntry.lastWriteTime;
+	return true;
+}
+
+String AssetRegistry::CleanAssetKey(StringView virtualPath)
+{
+	StringView key = virtualPath;
+	if (key.StartsWith("assets://")) { key = key.SubString(9); }
+	while (!key.Empty() && (key.Front() == '/' || key.Front() == '\\'))
 	{
-		String out(sv);
-		out.ToLower();
-		return out;
+		key = key.SubString(1);
 	}
-
-	bool BuildEntryFromDisk(const Path& assetsRoot, const DirectoryEntry& dirEntry, AssetEntry& outEntry)
-	{
-		if (!dirEntry.isRegularFile) { return false; }
-
-		const Path& absPath = dirEntry.path;
-
-		StringView filename = absPath.FilenameView();
-		if (filename.Empty() || filename[0] == '.') { return false; }
-
-		String ext = ToLowerAscii(absPath.ExtensionView());
-		if (ext == ".tmp") { return false; }
-
-		AssetType type = AssetRegistry::ClassifyExtension(ext);
-		if (type == AssetType::Unknown) { return false; }
-
-		Path rel = FileSystem::Relative(absPath, assetsRoot);
-		if (rel.Empty()) { return false; }
-
-		String key = rel.Normalize().GenericString();
-		AssetId id = HashAssetKey(key);
-
-		outEntry.id = id;
-		outEntry.type = type;
-		outEntry.assetKey = Move(key);
-		outEntry.virtualPath = "assets://" + outEntry.assetKey;
-		outEntry.fileSize = dirEntry.fileSize;
-		outEntry.lastWriteTime = dirEntry.lastWriteTime;
-		return true;
-	}
+	return Path(key).Normalize().GenericString();
 }
 
 AssetType AssetRegistry::ClassifyExtension(StringView extension)
@@ -101,6 +103,27 @@ AssetType AssetRegistry::ClassifyExtension(StringView extension)
 
 	default: return AssetType::Unknown;
 	}
+}
+
+const AssetTypeInfo& AssetRegistry::GetTypeInfo(AssetType type)
+{
+	static constexpr AssetTypeInfo kTable[] = {
+		/* Unknown   */ { "Unknown",   "FILE", "All", "[File]", "",           "",           { 0.44f, 0.46f, 0.52f, 1.0f }, false },
+		/* Texture   */ { "Texture",   "TEX",  "Tex", "[Tex]",  "textures",   ".nhtex",     { 0.24f, 0.56f, 0.86f, 1.0f }, true  },
+		/* Tilemap   */ { "Tilemap",   "MAP",  "Map", "[Map]",  "tilemaps",   ".tilemap",   { 0.34f, 0.64f, 0.36f, 1.0f }, false },
+		/* Tileset   */ { "Tileset",   "SET",  "Set", "[Set]",  "tilesets",   ".nhtileset", { 0.18f, 0.70f, 0.72f, 1.0f }, true  },
+		/* Scene     */ { "Scene",     "SCN",  "Scn", "[Scn]",  "scenes",     ".scene",     { 0.24f, 0.72f, 0.44f, 1.0f }, true  },
+		/* Audio     */ { "Audio",     "AUD",  "Aud", "[Aud]",  "audio",      ".nhaud",     { 0.64f, 0.36f, 0.86f, 1.0f }, true  },
+		/* Shader    */ { "Shader",    "SHD",  "Shd", "[Shd]",  "shaders",    ".spv",       { 0.84f, 0.34f, 0.48f, 1.0f }, true  },
+		/* Font      */ { "Font",      "FNT",  "Fnt", "[Font]", "fonts",      ".nhfont",    { 0.74f, 0.66f, 0.30f, 1.0f }, false },
+		/* Prefab    */ { "Prefab",    "PFB",  "Pfb", "[Pfb]",  "prefabs",    ".nhprefab",  { 0.22f, 0.58f, 0.94f, 1.0f }, true  },
+		/* Animation */ { "Animation", "ANM",  "Anm", "[Anm]",  "animations", ".nhanim",    { 0.90f, 0.54f, 0.22f, 1.0f }, true  },
+		/* UILayout  */ { "UILayout",  "UI",   "UI",  "[UI]",   "ui",         ".nhuib",     { 0.42f, 0.74f, 0.86f, 1.0f }, true  },
+	};
+	static_assert(CountOf32(kTable) == static_cast<U32>(AssetType::Count), "AssetTypeInfo table out of sync with AssetType");
+
+	const U32 idx = static_cast<U32>(type);
+	return (idx < CountOf32(kTable)) ? kTable[idx] : kTable[0];
 }
 
 Hashmap<AssetId, AssetEntry> AssetRegistry::ScanAssetsDirectory()

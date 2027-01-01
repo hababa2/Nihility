@@ -2,9 +2,9 @@
 
 #include "Core/File.hpp"
 #include "Core/Logger.hpp"
-#include "Core/Timers.hpp"
-#include "Core/Tween.hpp"
-#include "Core/Coroutines.hpp"
+#include "Systems/Timers.hpp"
+#include "Systems/Tween.hpp"
+#include "Systems/Coroutines.hpp"
 #include "Math/Easing.hpp"
 #include "Core/Time.hpp"
 #include "Core/Events.hpp"
@@ -250,18 +250,15 @@ void SceneManager::ClearSceneFactories()
 	sceneFactories.Clear();
 }
 
-namespace
+static F32 EvaluateTransitionEase(TransitionEase ease, F32 t)
 {
-	F32 EvaluateTransitionEase(TransitionEase ease, F32 t)
+	switch (ease)
 	{
-		switch (ease)
-		{
-		case TransitionEase::Linear:         return Easing::Evaluate(Ease::Linear, t);
-		case TransitionEase::SmoothStep:     return Easing::Evaluate(Ease::Smoothstep, t);
-		case TransitionEase::EaseInOutQuad:  return Easing::Evaluate(Ease::InOutQuad, t);
-		case TransitionEase::EaseInOutCubic: return Easing::Evaluate(Ease::InOutCubic, t);
-		default:                             return Easing::Evaluate(Ease::Linear, t);
-		}
+	case TransitionEase::Linear:         return Easing::Evaluate(Ease::Linear, t);
+	case TransitionEase::SmoothStep:     return Easing::Evaluate(Ease::Smoothstep, t);
+	case TransitionEase::EaseInOutQuad:  return Easing::Evaluate(Ease::InOutQuad, t);
+	case TransitionEase::EaseInOutCubic: return Easing::Evaluate(Ease::InOutCubic, t);
+	default:                             return Easing::Evaluate(Ease::Linear, t);
 	}
 }
 
@@ -570,67 +567,64 @@ bool SceneManager::ShouldPauseForTransition()
 		(transitionPhase == TransitionPhase::FadeOut || transitionPhase == TransitionPhase::Hold);
 }
 
-namespace
+static String NormalizeRelativeScenePath(StringView p)
 {
-	String NormalizeRelativeScenePath(StringView p)
+	String out;
+	if (p.StartsWith("assets://"))
 	{
-		String out;
-		if (p.StartsWith("assets://"))
-		{
-			out = String(p.SubString(9));
-		}
-		else
-		{
-			out = String(p);
-		}
+		out = String(p.SubString(9));
+	}
+	else
+	{
+		out = String(p);
+	}
+	for (U64 i = 0; i < out.Size(); ++i)
+	{
+		if (out[i] == '\\') { out[i] = '/'; }
+	}
+	while (!out.Empty() && out.Front() == '/') { out.Erase(0, 1); }
+	return out;
+}
+
+static String NormalizeVirtualScenePath(StringView p)
+{
+	if (p.Empty()) { return {}; }
+	if (p.Contains("://"))
+	{
+		String out(p);
 		for (U64 i = 0; i < out.Size(); ++i)
 		{
 			if (out[i] == '\\') { out[i] = '/'; }
 		}
-		while (!out.Empty() && out.Front() == '/') { out.Erase(0, 1); }
 		return out;
 	}
+	return "assets://" + NormalizeRelativeScenePath(p);
+}
 
-	String NormalizeVirtualScenePath(StringView p)
-	{
-		if (p.Empty()) { return {}; }
-		if (p.Contains("://"))
-		{
-			String out(p);
-			for (U64 i = 0; i < out.Size(); ++i)
-			{
-				if (out[i] == '\\') { out[i] = '/'; }
-			}
-			return out;
-		}
-		return "assets://" + NormalizeRelativeScenePath(p);
-	}
+static bool PathsMatchCI(StringView a, StringView b)
+{
+	String la = NormalizeRelativeScenePath(a);
+	String lb = NormalizeRelativeScenePath(b);
+	la.ToLower();
+	lb.ToLower();
+	return !la.Empty() && la == lb;
+}
 
-	bool PathsMatchCI(StringView a, StringView b)
-	{
-		String la = NormalizeRelativeScenePath(a);
-		String lb = NormalizeRelativeScenePath(b);
-		la.ToLower();
-		lb.ToLower();
-		return !la.Empty() && la == lb;
-	}
+static bool CopyFileSync(StringView srcVirtual, StringView dstVirtual)
+{
+	Path srcPhys = FileIO::ResolvePath(srcVirtual);
+	if (srcPhys.Empty() || !FileSystem::IsFile(srcPhys)) { return false; }
 
-	bool CopyFileSync(StringView srcVirtual, StringView dstVirtual)
-	{
-		Path srcPhys = FileIO::ResolvePath(srcVirtual);
-		if (srcPhys.Empty() || !FileSystem::IsFile(srcPhys)) { return false; }
+	FileData data = FileIO::ReadFileSync(srcVirtual);
+	if (!data.buffer) { FileIO::FreeData(data); return false; }
 
-		FileData data = FileIO::ReadFileSync(srcVirtual);
-		if (!data.buffer) { FileIO::FreeData(data); return false; }
+	Path dstPhys = FileIO::ResolvePath(dstVirtual);
+	if (dstPhys.HasParentPath()) { FileSystem::CreateDirectories(dstPhys.ParentPath()); }
 
-		Path dstPhys = FileIO::ResolvePath(dstVirtual);
-		if (dstPhys.HasParentPath()) { FileSystem::CreateDirectories(dstPhys.ParentPath()); }
-
-		bool ok = FileIO::WriteFileSync(dstVirtual, data.buffer, data.dataSize);
-		FileIO::FreeData(data);
-		if (ok) { AssetRegistry::RegisterFile(dstVirtual); }
-		return ok;
-	}
+	bool ok = FileIO::WriteFileSync(dstVirtual, data.buffer, data.dataSize);
+	FileIO::FreeData(data);
+	if (ok) { AssetRegistry::RegisterFile(dstVirtual); }
+	return ok;
 }
 
 Vector<String> SceneManager::GetRegisteredSceneTypes()
@@ -1025,34 +1019,31 @@ void SceneManager::ProcessPendingTransition()
 	}
 }
 
-namespace
+static void EnsurePlayCamera(Scene& scene)
 {
-	void EnsurePlayCamera(Scene& scene)
+	Entity activeCam = Renderer::ActiveCamera();
+	const bool hasValidPlayCam = activeCam.Valid() &&
+		Registry::IsAlive(activeCam.Id()) &&
+		Registry::HasComponent<Camera>(activeCam.Id()) &&
+		!Registry::HasComponent<NoSerialization>(activeCam.Id());
+
+	if (hasValidPlayCam) { return; }
+
+	Entity existingCam = scene.FindSceneCamera();
+	if (existingCam.Valid())
 	{
-		Entity activeCam = Renderer::ActiveCamera();
-		const bool hasValidPlayCam = activeCam.Valid() &&
-			Registry::IsAlive(activeCam.Id()) &&
-			Registry::HasComponent<Camera>(activeCam.Id()) &&
-			!Registry::HasComponent<NoSerialization>(activeCam.Id());
-
-		if (hasValidPlayCam) { return; }
-
-		Entity existingCam = scene.FindSceneCamera();
-		if (existingCam.Valid())
-		{
-			Renderer::SetActiveCamera(existingCam);
-			return;
-		}
-
-		Entity target{};
-		ComponentView<PlayerController> players = Registry::View<PlayerController>();
-		if (players.Size() > 0)
-		{
-			target = Registry::GetEntity(players.GetEntity(0));
-		}
-
-		Renderer::SetActiveCamera(scene.SetupCamera(target));
+		Renderer::SetActiveCamera(existingCam);
+		return;
 	}
+
+	Entity target{};
+	ComponentView<PlayerController> players = Registry::View<PlayerController>();
+	if (players.Size() > 0)
+	{
+		target = Registry::GetEntity(players.GetEntity(0));
+	}
+
+	Renderer::SetActiveCamera(scene.SetupCamera(target));
 }
 
 void SceneManager::ChangeScene(std::shared_ptr<Scene> newScene)

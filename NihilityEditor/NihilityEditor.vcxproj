@@ -152,14 +152,21 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="Editor.hpp" />
+    <ClInclude Include="EditorModalManager.hpp" />
     <ClInclude Include="EditorUI.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Editor.cpp" />
+    <ClCompile Include="EditorShell.cpp" />
+    <ClCompile Include="EditorViewport.cpp" />
     <ClCompile Include="EditorAnimations.cpp" />
+    <ClCompile Include="EditorUIEditor.cpp" />
     <ClCompile Include="EditorAssetBrowser.cpp" />
+    <ClCompile Include="EditorEntityInspector.cpp" />
+    <ClCompile Include="EditorHierarchy.cpp" />
     <ClCompile Include="EditorImport.cpp" />
     <ClCompile Include="EditorModals.cpp" />
+    <ClCompile Include="EditorModalManager.cpp" />
     <ClCompile Include="EditorPrefabs.cpp" />
     <ClCompile Include="EditorTileset.cpp" />
     <ClCompile Include="EditorUI.cpp" />

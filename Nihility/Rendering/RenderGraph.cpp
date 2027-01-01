@@ -6,8 +6,8 @@
 #include "Core/File.hpp"
 #include "Core/Logger.hpp"
 #include "Core/Time.hpp"
-#include "Core/Tween.hpp"
-#include "Core/Profiler.hpp"
+#include "Systems/Tween.hpp"
+#include "Systems/Profiler.hpp"
 #include "Resources/AssetRegistry.hpp"
 
 #include <cstdio>
@@ -24,101 +24,98 @@ Hashmap<String, const RenderTarget*> RenderGraph::namedTargets{};
 U32 RenderGraph::nextPassId = 1;
 bool RenderGraph::graphEnabled = true;
 
-namespace
+static TweenHandle activeRippleTween = InvalidTweenHandle;
+
+static String TrimCopy(StringView sv)
 {
-	TweenHandle activeRippleTween = InvalidTweenHandle;
+	U64 s = 0;
+	while (s < sv.Size() && (sv[s] == ' ' || sv[s] == '\t' || sv[s] == '\r' || sv[s] == '\n')) { ++s; }
+	U64 e = sv.Size();
+	while (e > s && (sv[e - 1] == ' ' || sv[e - 1] == '\t' || sv[e - 1] == '\r' || sv[e - 1] == '\n')) { --e; }
+	return String(sv.SubString(s, e - s));
+}
 
-	String TrimCopy(StringView sv)
+static Vector4 ParseVec4(StringView sv)
+{
+	Vector4 out{ 0.0f, 0.0f, 0.0f, 0.0f };
+	String s(sv);
+	const char* ptr = s.CStr();
+	for (U32 i = 0; i < 4 && ptr && *ptr; ++i)
 	{
-		U64 s = 0;
-		while (s < sv.Size() && (sv[s] == ' ' || sv[s] == '\t' || sv[s] == '\r' || sv[s] == '\n')) { ++s; }
-		U64 e = sv.Size();
-		while (e > s && (sv[e - 1] == ' ' || sv[e - 1] == '\t' || sv[e - 1] == '\r' || sv[e - 1] == '\n')) { --e; }
-		return String(sv.SubString(s, e - s));
+		char* endPtr = nullptr;
+		out[i] = std::strtof(ptr, &endPtr);
+		if (endPtr == ptr) { break; }
+		ptr = endPtr;
+		while (*ptr == ' ' || *ptr == ',' || *ptr == '\t') { ++ptr; }
 	}
+	return out;
+}
 
-	Vector4 ParseVec4(StringView sv)
+static String FormatVec4(const Vector4& v)
+{
+	char buf[128]{};
+	std::snprintf(buf, sizeof(buf), "%.4f, %.4f, %.4f, %.4f", v.x, v.y, v.z, v.w);
+	return String(buf);
+}
+
+static Vector<U32> BuildCustomPassOrder(const Vector<CustomRenderPass>& passes)
+{
+	const U32 n = static_cast<U32>(passes.Size());
+	Vector<U32> order;
+	order.Reserve(n);
+	if (n == 0) { return order; }
+
+	// Build simple producer -> consumer edges on named outputs/inputs
+	Vector<Vector<U32>> adj(n);
+	Vector<U32> inDeg(n, 0);
+
+	for (U32 i = 0; i < n; ++i)
 	{
-		Vector4 out{ 0.0f, 0.0f, 0.0f, 0.0f };
-		String s(sv);
-		const char* ptr = s.CStr();
-		for (U32 i = 0; i < 4 && ptr && *ptr; ++i)
+		if (passes[i].output.Empty() || passes[i].output == "SceneColor") { continue; }
+		for (U32 j = 0; j < n; ++j)
 		{
-			char* endPtr = nullptr;
-			out[i] = std::strtof(ptr, &endPtr);
-			if (endPtr == ptr) { break; }
-			ptr = endPtr;
-			while (*ptr == ' ' || *ptr == ',' || *ptr == '\t') { ++ptr; }
-		}
-		return out;
-	}
-
-	String FormatVec4(const Vector4& v)
-	{
-		char buf[128]{};
-		std::snprintf(buf, sizeof(buf), "%.4f, %.4f, %.4f, %.4f", v.x, v.y, v.z, v.w);
-		return String(buf);
-	}
-
-	Vector<U32> BuildCustomPassOrder(const Vector<CustomRenderPass>& passes)
-	{
-		const U32 n = static_cast<U32>(passes.Size());
-		Vector<U32> order;
-		order.Reserve(n);
-		if (n == 0) { return order; }
-
-		// Build simple producer -> consumer edges on named outputs/inputs
-		Vector<Vector<U32>> adj(n);
-		Vector<U32> inDeg(n, 0);
-
-		for (U32 i = 0; i < n; ++i)
-		{
-			if (passes[i].output.Empty() || passes[i].output == "SceneColor") { continue; }
-			for (U32 j = 0; j < n; ++j)
+			if (i == j) { continue; }
+			for (const String& inp : passes[j].inputs)
 			{
-				if (i == j) { continue; }
-				for (const String& inp : passes[j].inputs)
+				if (inp == passes[i].output)
 				{
-					if (inp == passes[i].output)
-					{
-						adj[i].Push(j);
-						++inDeg[j];
-						break;
-					}
-				}
-			}
-		}
-
-		Vector<U8> visited(n, 0);
-		for (U32 step = 0; step < n; ++step)
-		{
-			U32 pick = U32_MAX;
-			for (U32 i = 0; i < n; ++i)
-			{
-				if (!visited[i] && inDeg[i] == 0)
-				{
-					pick = i;
+					adj[i].Push(j);
+					++inDeg[j];
 					break;
 				}
 			}
-			if (pick == U32_MAX)
+		}
+	}
+
+	Vector<U8> visited(n, 0);
+	for (U32 step = 0; step < n; ++step)
+	{
+		U32 pick = U32_MAX;
+		for (U32 i = 0; i < n; ++i)
+		{
+			if (!visited[i] && inDeg[i] == 0)
 			{
-				// Fallback to registration order if a cycle exists
-				for (U32 i = 0; i < n; ++i)
-				{
-					if (!visited[i]) { pick = i; break; }
-				}
-			}
-			visited[pick] = 1;
-			order.Push(pick);
-			for (U32 next : adj[pick])
-			{
-				if (inDeg[next] > 0) { --inDeg[next]; }
+				pick = i;
+				break;
 			}
 		}
-
-		return order;
+		if (pick == U32_MAX)
+		{
+			// Fallback to registration order if a cycle exists
+			for (U32 i = 0; i < n; ++i)
+			{
+				if (!visited[i]) { pick = i; break; }
+			}
+		}
+		visited[pick] = 1;
+		order.Push(pick);
+		for (U32 next : adj[pick])
+		{
+			if (inDeg[next] > 0) { --inDeg[next]; }
+		}
 	}
+
+	return order;
 }
 
 const RenderTarget* RenderGraphContext::GetTarget(StringView name) const

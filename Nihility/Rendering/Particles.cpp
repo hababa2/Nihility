@@ -17,49 +17,46 @@
 
 Vector<ParticleSystem::Particle> ParticleSystem::particles{};
 
-namespace
+static Vector2 Rotate2D(const Vector2& v, F32 rad)
 {
-	Vector2 Rotate2D(const Vector2& v, F32 rad)
-	{
-		if (std::abs(rad) < 1e-6f) { return v; }
-		const F32 c = std::cos(rad);
-		const F32 s = std::sin(rad);
-		return { v.x * c - v.y * s, v.x * s + v.y * c };
-	}
+	if (std::abs(rad) < 1e-6f) { return v; }
+	const F32 c = std::cos(rad);
+	const F32 s = std::sin(rad);
+	return { v.x * c - v.y * s, v.x * s + v.y * c };
+}
 
-	Vector2 SampleShapeOffset(const ParticleEmitter& em)
+static Vector2 SampleShapeOffset(const ParticleEmitter& em)
+{
+	const ParticleShape sh = static_cast<ParticleShape>(em.shape % 4u);
+	switch (sh)
 	{
-		const ParticleShape sh = static_cast<ParticleShape>(em.shape % 4u);
-		switch (sh)
-		{
-		case ParticleShape::Circle:
-		{
-			const Vector2 pt = Random::InUnitCircle();
-			return { pt.x * em.shapeExtents.x, pt.y * em.shapeExtents.y };
-		}
-		case ParticleShape::Ring:
-		{
-			const Vector2 pt = Random::OnUnitCircle();
-			return { pt.x * em.shapeExtents.x, pt.y * em.shapeExtents.y };
-		}
-		case ParticleShape::Box:
-		{
-			return Random::InBox(em.shapeExtents);
-		}
-		case ParticleShape::Point:
-		default:
-			return { 0.0f, 0.0f };
-		}
+	case ParticleShape::Circle:
+	{
+		const Vector2 pt = Random::InUnitCircle();
+		return { pt.x * em.shapeExtents.x, pt.y * em.shapeExtents.y };
 	}
+	case ParticleShape::Ring:
+	{
+		const Vector2 pt = Random::OnUnitCircle();
+		return { pt.x * em.shapeExtents.x, pt.y * em.shapeExtents.y };
+	}
+	case ParticleShape::Box:
+	{
+		return Random::InBox(em.shapeExtents);
+	}
+	case ParticleShape::Point:
+	default:
+		return { 0.0f, 0.0f };
+	}
+}
 
-	bool IsTileSolidAt(const Vector2& worldPos)
-	{
-		const F32 unitPx = Tilemap::UnitSize();
-		const I32 tx = static_cast<I32>(std::floor(worldPos.x / unitPx));
-		const I32 ty = static_cast<I32>(std::floor(worldPos.y / unitPx));
-		const CollisionType col = static_cast<CollisionType>(Tilemap::GetTileCollision(tx, ty));
-		return col == CollisionType::Solid || col == CollisionType::Slippery;
-	}
+static bool IsTileSolidAt(const Vector2& worldPos)
+{
+	const F32 unitPx = Tilemap::UnitSize();
+	const I32 tx = static_cast<I32>(std::floor(worldPos.x / unitPx));
+	const I32 ty = static_cast<I32>(std::floor(worldPos.y / unitPx));
+	const CollisionType col = static_cast<CollisionType>(Tilemap::GetTileCollision(tx, ty));
+	return col == CollisionType::Solid || col == CollisionType::Slippery;
 }
 
 void ParticleEmitter::Serialize(DataWriter& writer) const

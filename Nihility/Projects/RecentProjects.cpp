@@ -11,24 +11,21 @@
 
 Vector<RecentProjectEntry> RecentProjects::entries{};
 
-namespace
+static constexpr StringView kRecentFile = "user://recent_projects.ini";
+
+static bool ParseU64(StringView sv, U64& outValue)
 {
-	constexpr StringView kRecentFile = "user://recent_projects.ini";
+	U64 parsed = 0;
+	const auto [ptr, ec] = std::from_chars(sv.Data(), sv.Data() + sv.Size(), parsed);
+	if (ec != std::errc{} || ptr != sv.Data() + sv.Size()) { return false; }
+	outValue = parsed;
+	return true;
+}
 
-	bool ParseU64(StringView sv, U64& outValue)
-	{
-		U64 parsed = 0;
-		const auto [ptr, ec] = std::from_chars(sv.Data(), sv.Data() + sv.Size(), parsed);
-		if (ec != std::errc{} || ptr != sv.Data() + sv.Size()) { return false; }
-		outValue = parsed;
-		return true;
-	}
-
-	U64 CurrentUnixSeconds()
-	{
-		using namespace std::chrono;
-		return static_cast<U64>(duration_cast<seconds>(system_clock::now().time_since_epoch()).count());
-	}
+static U64 CurrentUnixSeconds()
+{
+	using namespace std::chrono;
+	return static_cast<U64>(duration_cast<seconds>(system_clock::now().time_since_epoch()).count());
 }
 
 String RecentProjects::CanonicalCompareKey(const Path& p)
